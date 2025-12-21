@@ -1,0 +1,204 @@
+# Backend Setup Guide
+
+## Prerequisites
+
+- Python 3.9 or higher
+- pip (Python package manager)
+- OpenAI API key
+
+## Installation Steps
+
+### 1. Create Virtual Environment
+
+```bash
+# Navigate to backend directory
+cd backend
+
+# Create virtual environment
+python -m venv venv
+```
+
+### 2. Activate Virtual Environment
+
+**Windows (PowerShell):**
+```powershell
+venv\Scripts\Activate.ps1
+```
+
+**Windows (Command Prompt):**
+```cmd
+venv\Scripts\activate.bat
+```
+
+**macOS/Linux:**
+```bash
+source venv/bin/activate
+```
+
+### 3. Install Dependencies
+
+```bash
+pip install -r requirements.txt
+```
+
+### 4. Configure Environment
+
+```bash
+# Copy the example environment file
+copy .env.example .env  # Windows
+# or
+cp .env.example .env    # macOS/Linux
+
+# Edit .env and add your OpenAI API key
+# OPENAI_API_KEY=sk-your-key-here
+```
+
+### 5. Ensure Qdrant is Running
+
+Before starting the backend, make sure Qdrant is running:
+
+```bash
+# Check if Qdrant is running
+docker ps | grep qdrant
+
+# If not running, start it
+cd ../docker
+docker-compose up -d
+```
+
+### 6. Add Data
+
+Ensure you have the IT knowledge base CSV file in the `data/` folder:
+
+- Use `data/sample_it_kb.csv` for testing (already included)
+- Or download the full dataset from Kaggle and save as `data/it_kb.csv`
+
+### 7. Run the Backend
+
+```bash
+# From the backend directory with venv activated
+python main.py
+
+# Or using uvicorn directly
+uvicorn main:app --reload --host 0.0.0.0 --port 8000
+```
+
+The backend will:
+1. Load the IT knowledge base data
+2. Create embeddings for all documents
+3. Store embeddings in Qdrant
+4. Start the API server
+
+**Note:** The first startup takes 1-2 minutes as it processes and indexes all documents.
+
+## Verify Backend is Working
+
+### Check Health Endpoint
+
+Open a browser or use curl:
+
+```bash
+curl http://localhost:8000/
+```
+
+Expected response:
+```json
+{
+  "status": "healthy",
+  "message": "IT Knowledge Base RAG API is running",
+  "version": "1.0.0"
+}
+```
+
+### Test Query Endpoint
+
+```bash
+curl -X POST http://localhost:8000/api/query \
+  -H "Content-Type: application/json" \
+  -d "{\"question\": \"How do I fix VPN issues?\"}"
+```
+
+### Check Stats
+
+```bash
+curl http://localhost:8000/api/stats
+```
+
+## API Documentation
+
+Once running, visit:
+- **Interactive API Docs**: http://localhost:8000/docs
+- **Alternative Docs**: http://localhost:8000/redoc
+
+## Troubleshooting
+
+### Module Not Found Errors
+
+```bash
+# Ensure virtual environment is activated
+# You should see (venv) in your terminal prompt
+
+# Reinstall dependencies
+pip install -r requirements.txt
+```
+
+### Qdrant Connection Errors
+
+```bash
+# Verify Qdrant is running
+docker ps
+
+# Check Qdrant logs
+docker logs qdrant-it-kb
+
+# Restart Qdrant if needed
+docker restart qdrant-it-kb
+```
+
+### OpenAI API Errors
+
+- Verify your API key is correct in `.env`
+- Check your OpenAI account has sufficient credits
+- Ensure no extra spaces in the API key
+
+### Data Loading Errors
+
+- Check that `data/sample_it_kb.csv` exists
+- Verify CSV file is not corrupted
+- Ensure file has proper headers
+
+### Port Already in Use
+
+If port 8000 is already in use:
+
+```bash
+# Change port in main.py or use uvicorn with custom port
+uvicorn main:app --reload --port 8001
+```
+
+## Development Tips
+
+### Hot Reload
+
+The `--reload` flag automatically restarts the server when you make code changes.
+
+### Logging
+
+View detailed logs in the terminal. Adjust log level in `main.py`:
+
+```python
+logging.basicConfig(level=logging.DEBUG)  # More verbose
+```
+
+### Testing Changes
+
+After modifying `rag_engine.py`, restart the server to rebuild the index with new settings.
+
+## Next Steps
+
+After the backend is running successfully:
+1. Set up the frontend (see `frontend/README.md`)
+2. Test the full-stack application
+3. Experiment with different queries
+4. Adjust RAG parameters for better results
+

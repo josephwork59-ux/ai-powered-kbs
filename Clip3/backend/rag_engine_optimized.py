@@ -1,0 +1,732 @@
+"""
+Clip 3: Optimized RAG Engine with Production Enhancements
+=========================================================
+
+This module extends the Clip 2 optimized engine with production-ready features:
+
+  1. METADATA ENRICHMENT
+     - Rich metadata fields (severity, owner, version, last_updated)
+     - Metadata influences retrieval precision, not just display
+     
+  2. HYBRID RETRIEVAL  
+     - Combines vector similarity with BM25 keyword matching
+     - Catches exact matches (error codes, product names) that vectors miss
+     
+  3. RERANKING
+     - Reorders retrieved chunks by relevance before sending to LLM
+     - Uses local sentence-transformer model (no external API needed)
+     
+  4. KNOWLEDGE FRESHNESS
+     - Tracks document versions via metadata
+     - Demonstrates how updated documents surface over stale ones
+     
+  5. OPERATIONAL METRICS
+     - Retrieval timing, chunk counts, hybrid match indicators
+     - Simple signals for monitoring RAG health
+
+IMPORTANT: The baseline engine (rag_engine.py) remains UNCHANGED.
+           All enhancements here show the "production-optimized" state.
+
+Why This Matters for Production RAG:
+- Vector search alone misses exact keyword matches
+- Unranked results may bury the most relevant content
+- Stale embeddings return outdated answers
+- Without metrics, you can't improve what you can't measure
+"""
+
+import os
+import time
+import logging
+from typing import List, Dict, Any, Optional
+from datetime import datetime
+import pandas as pd
+
+# -------------------------------------------------
+# LlamaIndex Core Components
+# -------------------------------------------------
+from llama_index.core import (
+    Document,
+    VectorStoreIndex,
+    StorageContext,
+)
+from llama_index.core.node_parser import SentenceSplitter
+from llama_index.core.schema import NodeWithScore, TextNode
+from llama_index.core.retrievers import BaseRetriever
+
+# -------------------------------------------------
+# LlamaIndex Integration Packages
+# -------------------------------------------------
+from llama_index.embeddings.openai import OpenAIEmbedding
+from llama_index.llms.openai import OpenAI
+from llama_index.vector_stores.qdrant import QdrantVectorStore
+
+# -------------------------------------------------
+# Clip 3: Hybrid Retrieval (BM25 + Vector)
+# -------------------------------------------------
+# BM25 is a keyword-based ranking algorithm that excels at:
+# - Exact term matching (error codes, product names)
+# - Queries with specific technical terminology
+# - Cases where semantic similarity misses the mark
+from rank_bm25 import BM25Okapi
+
+# -------------------------------------------------
+# Clip 3: Local Reranking (No External API Required)
+# -------------------------------------------------
+# Reranking re-scores retrieved chunks using a cross-encoder model.
+# This is more accurate than initial retrieval but slower.
+# We use a local model to avoid requiring additional API keys.
+from llama_index.core.postprocessor import SentenceTransformerRerank
+
+# Qdrant client
+from qdrant_client import QdrantClient
+
+logger = logging.getLogger(__name__)
+
+
+class OptimizedRAGEngine:
+    """
+    Production-optimized RAG engine for Clip 3.
+    
+    This engine demonstrates how to build a mature, maintainable RAG system
+    that handles real-world challenges like:
+    
+    - Keyword queries that vector search misses
+    - Results that need relevance reordering
+    - Knowledge bases that change over time
+    - Operational visibility for troubleshooting
+    
+    Teaching Note:
+    --------------
+    Compare this to the baseline engine to see what "production-ready" means.
+    The baseline works; this engine works RELIABLY at scale.
+    """
+    
+    def __init__(
+        self,
+        data_path: str,
+        qdrant_url: str,
+        collection_name: str,
+        openai_api_key: str,
+        # -------------------------------------------------
+        # Clip 2 Parameters (inherited from optimized config)
+        # -------------------------------------------------
+        chunk_size: int = 768,           # Larger chunks = more context
+        chunk_overlap: int = 80,          # More overlap = better continuity
+        embedding_model: str = "text-embedding-3-large",  # Higher quality embeddings
+        similarity_top_k: int = 8,        # More diverse retrieval
+        # -------------------------------------------------
+        # Clip 3 Parameters (NEW production features)
+        # -------------------------------------------------
+        enable_hybrid: bool = True,       # BM25 + Vector hybrid retrieval
+        enable_reranking: bool = True,    # Cross-encoder reranking
+        bm25_top_k: int = 5,              # How many BM25 results to merge
+        rerank_top_n: int = 5,            # Final results after reranking
+    ):
+        """
+        Initialize the optimized RAG engine with production features.
+        
+        Teaching Note:
+        --------------
+        Notice how we have explicit flags for each feature.
+        This makes it easy to demonstrate before/after comparisons
+        and helps students understand what each feature contributes.
+        """
+        # -------------------------------------------------
+        # Store Configuration
+        # -------------------------------------------------
+        self.data_path = data_path
+        self.qdrant_url = qdrant_url
+        self.collection_name = collection_name
+        self.openai_api_key = openai_api_key
+        
+        # Chunk settings (Clip 2)
+        self.chunk_size = chunk_size
+        self.chunk_overlap = chunk_overlap
+        self.embedding_model = embedding_model
+        self.similarity_top_k = similarity_top_k
+        
+        # Feature flags (Clip 3)
+        self.enable_hybrid = enable_hybrid
+        self.enable_reranking = enable_reranking
+        self.bm25_top_k = bm25_top_k
+        self.rerank_top_n = rerank_top_n
+        
+        # -------------------------------------------------
+        # Initialize LlamaIndex Components
+        # -------------------------------------------------
+        
+        # LLM for generating final answers
+        self.llm = OpenAI(
+            model="gpt-4o-mini",
+            api_key=openai_api_key,
+            temperature=0.1  # Low temperature for factual responses
+        )
+        
+        # Embedding model for semantic search
+        self.embed_model = OpenAIEmbedding(
+            model=embedding_model,
+            api_key=openai_api_key
+        )
+        
+        # Node parser for chunking documents
+        self.node_parser = SentenceSplitter(
+            chunk_size=chunk_size,
+            chunk_overlap=chunk_overlap
+        )
+        
+        # -------------------------------------------------
+        # Clip 3: Reranker (Local Model)
+        # -------------------------------------------------
+        # Why reranking matters:
+        # - Initial retrieval optimizes for RECALL (find relevant docs)
+        # - Reranking optimizes for PRECISION (order by relevance)
+        # - LLMs are sensitive to context order - top chunks matter most
+        #
+        # We use a local cross-encoder model that runs on CPU.
+        # In production, you might use Cohere Rerank for speed.
+        if self.enable_reranking:
+            self.reranker = SentenceTransformerRerank(
+                model="cross-encoder/ms-marco-MiniLM-L-6-v2",
+                top_n=self.rerank_top_n
+            )
+            logger.info("✓ Reranker initialized (cross-encoder/ms-marco-MiniLM-L-6-v2)")
+        else:
+            self.reranker = None
+        
+        # -------------------------------------------------
+        # State Variables (initialized during initialize())
+        # -------------------------------------------------
+        self.client = None
+        self.vector_store = None
+        self.index = None
+        self.documents = []
+        self.nodes = []  # Parsed nodes for BM25
+        self.bm25_index = None  # BM25 index for keyword search
+        
+        # -------------------------------------------------
+        # Clip 3: Metrics Collection
+        # -------------------------------------------------
+        # These help monitor RAG system health in production
+        self.last_query_metrics = {}
+        
+    async def initialize(self):
+        """
+        Initialize the complete RAG pipeline.
+        
+        This method:
+        1. Loads documents with rich metadata
+        2. Connects to Qdrant vector store
+        3. Builds the vector index
+        4. Creates BM25 index for hybrid retrieval (if enabled)
+        """
+        logger.info("="*60)
+        logger.info("Initializing OPTIMIZED RAG Engine (Clip 3)")
+        logger.info("="*60)
+        
+        # -------------------------------------------------
+        # Step 1: Load Documents with Rich Metadata
+        # -------------------------------------------------
+        logger.info("\n[Step 1] Loading documents with metadata enrichment...")
+        self.documents = self._load_documents_with_metadata()
+        logger.info(f"  ✓ Loaded {len(self.documents)} documents")
+        
+        # -------------------------------------------------
+        # Step 2: Connect to Qdrant
+        # -------------------------------------------------
+        logger.info("\n[Step 2] Connecting to Qdrant vector store...")
+        self.client = QdrantClient(url=self.qdrant_url)
+        self.vector_store = QdrantVectorStore(
+            client=self.client,
+            collection_name=self.collection_name
+        )
+        logger.info(f"  ✓ Connected to Qdrant collection: {self.collection_name}")
+        
+        # -------------------------------------------------
+        # Step 3: Build Vector Index
+        # -------------------------------------------------
+        logger.info("\n[Step 3] Building vector index...")
+        await self._build_index()
+        logger.info("  ✓ Vector index built")
+        
+        # -------------------------------------------------
+        # Step 4: Build BM25 Index for Hybrid Retrieval
+        # -------------------------------------------------
+        if self.enable_hybrid:
+            logger.info("\n[Step 4] Building BM25 index for hybrid retrieval...")
+            self._build_bm25_index()
+            logger.info("  ✓ BM25 index built")
+        
+        logger.info("\n" + "="*60)
+        logger.info("✓ Optimized RAG Engine Ready!")
+        logger.info("  Features enabled:")
+        logger.info(f"    - Rich metadata: YES")
+        logger.info(f"    - Hybrid retrieval: {self.enable_hybrid}")
+        logger.info(f"    - Reranking: {self.enable_reranking}")
+        logger.info("="*60 + "\n")
+    
+    def _load_documents_with_metadata(self) -> List[Document]:
+        """
+        Load documents from CSV with rich metadata extraction.
+        
+        Clip 3 Enhancement: Metadata-Driven Retrieval
+        ---------------------------------------------
+        
+        Why metadata matters for RAG:
+        
+        1. SEVERITY field
+           - Helps prioritize critical issues in search results
+           - Enables filtering by urgency level
+           - Example: "Critical" VPN outages surface before "Low" priority items
+        
+        2. OWNER field  
+           - Identifies responsible team for routing
+           - Enables team-specific knowledge filtering
+           - Example: Filter to only "Network Team" documents
+        
+        3. VERSION field
+           - Tracks document freshness
+           - Newer versions should surface over older ones
+           - Example: "VPN Guide v2.0" appears before "v1.0"
+        
+        4. LAST_UPDATED field
+           - Identifies potentially stale content
+           - Enables time-based filtering
+           - Example: Prefer documents updated in last 90 days
+        
+        5. ERROR_CODE field
+           - Enables exact-match retrieval via BM25
+           - Critical for technical troubleshooting
+           - Example: "ERR-1302" matches exact error code queries
+        """
+        if not os.path.exists(self.data_path):
+            raise FileNotFoundError(f"Data file not found: {self.data_path}")
+        
+        df = pd.read_csv(self.data_path)
+        logger.info(f"  Loading CSV with columns: {df.columns.tolist()}")
+        
+        documents = []
+        
+        for idx, row in df.iterrows():
+            # -------------------------------------------------
+            # Build Document Text
+            # -------------------------------------------------
+            # We combine all relevant fields into searchable text
+            text_parts = []
+            
+            if 'title' in row and pd.notna(row['title']):
+                text_parts.append(f"Title: {row['title']}")
+            if 'problem' in row and pd.notna(row['problem']):
+                text_parts.append(f"Problem: {row['problem']}")
+            if 'resolution' in row and pd.notna(row['resolution']):
+                text_parts.append(f"Resolution: {row['resolution']}")
+            if 'notes' in row and pd.notna(row['notes']):
+                text_parts.append(f"Notes: {row['notes']}")
+            
+            # -------------------------------------------------
+            # Clip 3: Include error codes in searchable text
+            # -------------------------------------------------
+            # This helps both vector AND BM25 retrieval find error codes
+            if 'error_code' in row and pd.notna(row['error_code']):
+                text_parts.append(f"Error Code: {row['error_code']}")
+            
+            text = "\n\n".join(text_parts)
+            
+            # -------------------------------------------------
+            # Extract Rich Metadata (Clip 3 Enhancement)
+            # -------------------------------------------------
+            metadata = {
+                # Basic fields (Clip 1/2)
+                "doc_id": str(idx),
+                "title": str(row.get('title', f'Document {idx}')),
+                "system": str(row.get('system', 'Unknown')),
+                "category": str(row.get('category', 'General')),
+                
+                # -------------------------------------------------
+                # Clip 3: Rich metadata for production RAG
+                # -------------------------------------------------
+                # These fields improve retrieval precision and enable
+                # features like version-aware search and severity filtering
+                
+                "severity": str(row.get('severity', 'Medium')),
+                "owner": str(row.get('owner', 'Unassigned')),
+                "version": str(row.get('version', '1.0')),
+                "last_updated": str(row.get('last_updated', '')),
+                "error_code": str(row.get('error_code', '')) if pd.notna(row.get('error_code', '')) else '',
+                "priority": str(row.get('priority', 'Medium')),
+                "tags": str(row.get('tags', '')),
+            }
+            
+            doc = Document(
+                text=text,
+                metadata=metadata,
+                id_=f"doc_{idx}"
+            )
+            documents.append(doc)
+        
+        # -------------------------------------------------
+        # Log Metadata Statistics (Operational Visibility)
+        # -------------------------------------------------
+        severity_counts = df['severity'].value_counts().to_dict() if 'severity' in df.columns else {}
+        logger.info(f"  Severity distribution: {severity_counts}")
+        
+        version_counts = df['version'].value_counts().to_dict() if 'version' in df.columns else {}
+        logger.info(f"  Version distribution: {version_counts}")
+        
+        return documents
+    
+    async def _build_index(self):
+        """
+        Build the vector index with LlamaIndex.
+        
+        This creates embeddings for all document chunks and stores them
+        in Qdrant for similarity search.
+        """
+        # -------------------------------------------------
+        # Step 3a: Parse documents into nodes FIRST
+        # -------------------------------------------------
+        # We do this separately so we can keep a reference to the nodes
+        # for BM25 indexing. When using external vector stores like Qdrant,
+        # the docstore doesn't always retain all nodes.
+        self.nodes = self.node_parser.get_nodes_from_documents(self.documents)
+        logger.info(f"  Parsed {len(self.nodes)} text nodes from {len(self.documents)} documents")
+        
+        storage_context = StorageContext.from_defaults(
+            vector_store=self.vector_store
+        )
+        
+        # -------------------------------------------------
+        # Step 3b: Build index from pre-parsed nodes
+        # -------------------------------------------------
+        self.index = VectorStoreIndex(
+            nodes=self.nodes,
+            storage_context=storage_context,
+            embed_model=self.embed_model,
+            show_progress=True
+        )
+    
+    def _build_bm25_index(self):
+        """
+        Build BM25 index for keyword-based retrieval.
+        
+        Clip 3: Why Hybrid Retrieval Matters
+        ------------------------------------
+        
+        Vector search (semantic similarity) has blind spots:
+        
+        1. EXACT MATCHES
+           Query: "Error code ERR-1302"
+           Vector search might return general "error" content
+           BM25 finds the exact "ERR-1302" document
+        
+        2. TECHNICAL TERMINOLOGY  
+           Query: "RADIUS authentication timeout"
+           Vector search might miss if "RADIUS" isn't in training data
+           BM25 matches the exact term
+        
+        3. ACRONYMS AND CODES
+           Query: "MFA SSO SAML"
+           Vector search may not understand these as related
+           BM25 matches documents containing these exact terms
+        
+        How we combine them:
+        - Run BOTH vector and BM25 search
+        - Merge results, removing duplicates
+        - Rerank the combined set (if enabled)
+        
+        This gives us the best of both worlds:
+        - Semantic understanding from vectors
+        - Exact matching from BM25
+        """
+        # Tokenize all node texts for BM25
+        # Simple whitespace tokenization is sufficient for BM25
+        tokenized_corpus = []
+        for node in self.nodes:
+            # Get text content and tokenize
+            text = node.get_content().lower()
+            tokens = text.split()
+            tokenized_corpus.append(tokens)
+        
+        # Build the BM25 index
+        self.bm25_index = BM25Okapi(tokenized_corpus)
+        logger.info(f"  BM25 index built with {len(tokenized_corpus)} documents")
+    
+    def _bm25_search(self, query: str, top_k: int) -> List[NodeWithScore]:
+        """
+        Perform BM25 keyword search.
+        
+        Returns nodes with BM25 scores normalized to [0, 1] range.
+        """
+        if self.bm25_index is None:
+            return []
+        
+        # Tokenize query
+        query_tokens = query.lower().split()
+        
+        # Get BM25 scores for all documents
+        scores = self.bm25_index.get_scores(query_tokens)
+        
+        # Get top-k indices
+        top_indices = sorted(range(len(scores)), key=lambda i: scores[i], reverse=True)[:top_k]
+        
+        # Convert to NodeWithScore objects
+        results = []
+        max_score = max(scores) if max(scores) > 0 else 1.0
+        
+        for idx in top_indices:
+            if scores[idx] > 0:  # Only include documents with non-zero scores
+                # Normalize score to [0, 1]
+                normalized_score = scores[idx] / max_score
+                node_with_score = NodeWithScore(
+                    node=self.nodes[idx],
+                    score=normalized_score
+                )
+                results.append(node_with_score)
+        
+        return results
+    
+    async def query(self, question: str) -> Dict[str, Any]:
+        """
+        Execute a RAG query with all Clip 3 enhancements.
+        
+        Pipeline:
+        1. Vector retrieval (semantic similarity)
+        2. BM25 retrieval (keyword matching) - if hybrid enabled
+        3. Merge and deduplicate results
+        4. Rerank by relevance - if reranking enabled
+        5. Generate answer with LLM
+        6. Collect metrics
+        
+        Teaching Note:
+        --------------
+        This method shows the complete production RAG pipeline.
+        Each step adds value that compounds into better answers.
+        """
+        if self.index is None:
+            raise RuntimeError("Engine not initialized. Call initialize() first.")
+        
+        # -------------------------------------------------
+        # Start Timing (Operational Metrics)
+        # -------------------------------------------------
+        start_time = time.time()
+        metrics = {
+            "query": question,
+            "timestamp": datetime.now().isoformat(),
+        }
+        
+        logger.info(f"\n[OPTIMIZED] Processing query: {question}")
+        
+        # -------------------------------------------------
+        # Step 1: Vector Retrieval (Semantic Similarity)
+        # -------------------------------------------------
+        vector_start = time.time()
+        
+        # Create retriever from index
+        vector_retriever = self.index.as_retriever(
+            similarity_top_k=self.similarity_top_k
+        )
+        vector_results = vector_retriever.retrieve(question)
+        
+        vector_time = time.time() - vector_start
+        logger.info(f"  [Vector] Retrieved {len(vector_results)} chunks in {vector_time*1000:.1f}ms")
+        
+        metrics["vector_retrieval_ms"] = round(vector_time * 1000, 2)
+        metrics["vector_results_count"] = len(vector_results)
+        
+        # -------------------------------------------------
+        # Step 2: BM25 Retrieval (Keyword Matching)
+        # -------------------------------------------------
+        bm25_results = []
+        if self.enable_hybrid:
+            bm25_start = time.time()
+            bm25_results = self._bm25_search(question, self.bm25_top_k)
+            bm25_time = time.time() - bm25_start
+            
+            logger.info(f"  [BM25] Retrieved {len(bm25_results)} chunks in {bm25_time*1000:.1f}ms")
+            metrics["bm25_retrieval_ms"] = round(bm25_time * 1000, 2)
+            metrics["bm25_results_count"] = len(bm25_results)
+        
+        # -------------------------------------------------
+        # Step 3: Merge Results (Hybrid Fusion)
+        # -------------------------------------------------
+        # Combine vector and BM25 results, removing duplicates
+        # We use the node ID to detect duplicates
+        
+        merged_results = []
+        seen_ids = set()
+        
+        # Add vector results first (they have calibrated similarity scores)
+        for node_with_score in vector_results:
+            node_id = node_with_score.node.node_id
+            if node_id not in seen_ids:
+                seen_ids.add(node_id)
+                merged_results.append(node_with_score)
+        
+        # Add BM25 results that weren't in vector results
+        bm25_unique_count = 0
+        for node_with_score in bm25_results:
+            node_id = node_with_score.node.node_id
+            if node_id not in seen_ids:
+                seen_ids.add(node_id)
+                merged_results.append(node_with_score)
+                bm25_unique_count += 1
+        
+        if self.enable_hybrid:
+            logger.info(f"  [Merge] Combined: {len(merged_results)} unique chunks ({bm25_unique_count} from BM25 only)")
+            metrics["hybrid_unique_from_bm25"] = bm25_unique_count
+        
+        metrics["merged_results_count"] = len(merged_results)
+        
+        # -------------------------------------------------
+        # Step 4: Reranking (Relevance Optimization)
+        # -------------------------------------------------
+        final_results = merged_results
+        
+        if self.enable_reranking and self.reranker and len(merged_results) > 0:
+            rerank_start = time.time()
+            
+            # Reranker expects list of NodeWithScore
+            final_results = self.reranker.postprocess_nodes(
+                merged_results,
+                query_str=question
+            )
+            
+            rerank_time = time.time() - rerank_start
+            logger.info(f"  [Rerank] Reranked to top {len(final_results)} in {rerank_time*1000:.1f}ms")
+            
+            metrics["rerank_time_ms"] = round(rerank_time * 1000, 2)
+            metrics["rerank_applied"] = True
+        else:
+            metrics["rerank_applied"] = False
+        
+        # -------------------------------------------------
+        # Step 5: Generate Answer with LLM
+        # -------------------------------------------------
+        llm_start = time.time()
+        
+        # Build context from retrieved chunks
+        context_parts = []
+        for i, node_with_score in enumerate(final_results):
+            node = node_with_score.node
+            metadata = node.metadata
+            
+            # Include metadata in context for the LLM
+            context_parts.append(
+                f"[Source {i+1}]\n"
+                f"Title: {metadata.get('title', 'Unknown')}\n"
+                f"Severity: {metadata.get('severity', 'Unknown')}\n"
+                f"Version: {metadata.get('version', '1.0')}\n"
+                f"Content: {node.get_content()}\n"
+            )
+        
+        context = "\n---\n".join(context_parts)
+        
+        # Generate answer using LLM
+        prompt = f"""Based on the following knowledge base articles, answer the user's question.
+If the information isn't in the provided context, say so clearly.
+Prioritize information from higher severity and newer version documents.
+
+Context:
+{context}
+
+Question: {question}
+
+Answer:"""
+        
+        response = self.llm.complete(prompt)
+        answer = str(response)
+        
+        llm_time = time.time() - llm_start
+        metrics["llm_generation_ms"] = round(llm_time * 1000, 2)
+        
+        # -------------------------------------------------
+        # Step 6: Format Sources with Rich Metadata
+        # -------------------------------------------------
+        sources = []
+        seen_titles = set()
+        
+        for i, node_with_score in enumerate(final_results):
+            node = node_with_score.node
+            metadata = node.metadata
+            title = metadata.get("title", "Unknown")
+            
+            # Deduplicate by title for cleaner display
+            if title in seen_titles:
+                continue
+            seen_titles.add(title)
+            
+            # Get snippet
+            snippet = node.get_content()[:250]
+            if len(node.get_content()) > 250:
+                snippet += "..."
+            
+            source = {
+                "title": title,
+                "system": metadata.get("system", "Unknown"),
+                "category": metadata.get("category", "General"),
+                "snippet": snippet,
+                # -------------------------------------------------
+                # Clip 3: Rich metadata in source attribution
+                # -------------------------------------------------
+                "severity": metadata.get("severity", "Medium"),
+                "owner": metadata.get("owner", "Unassigned"),
+                "version": metadata.get("version", "1.0"),
+                "last_updated": metadata.get("last_updated", ""),
+                "error_code": metadata.get("error_code", ""),
+                "rerank_position": i + 1 if self.enable_reranking else None,
+            }
+            sources.append(source)
+        
+        # -------------------------------------------------
+        # Step 7: Finalize Metrics
+        # -------------------------------------------------
+        total_time = time.time() - start_time
+        metrics["total_time_ms"] = round(total_time * 1000, 2)
+        metrics["chunks_retrieved"] = len(final_results)
+        metrics["unique_documents"] = len(sources)
+        metrics["hybrid_enabled"] = self.enable_hybrid
+        
+        # Track top source metadata for monitoring
+        if sources:
+            metrics["top_source_severity"] = sources[0].get("severity")
+            metrics["top_source_version"] = sources[0].get("version")
+        
+        # Store for debugging
+        self.last_query_metrics = metrics
+        
+        logger.info(f"  [DONE] Total time: {total_time*1000:.1f}ms")
+        logger.info(f"  [DONE] Sources: {len(sources)} unique documents")
+        
+        return {
+            "answer": answer,
+            "sources": sources,
+            # -------------------------------------------------
+            # Clip 3: Return metrics for frontend display
+            # -------------------------------------------------
+            "metrics": metrics,
+            # Legacy fields for compatibility
+            "chunks_retrieved": len(final_results),
+            "unique_documents": len(sources),
+        }
+    
+    async def get_stats(self) -> Dict[str, Any]:
+        """
+        Get engine statistics and configuration.
+        
+        Useful for debugging and operational visibility.
+        """
+        return {
+            "total_documents": len(self.documents),
+            "total_nodes": len(self.nodes),
+            "collection_name": self.collection_name,
+            "chunk_size": self.chunk_size,
+            "chunk_overlap": self.chunk_overlap,
+            "embedding_model": self.embedding_model,
+            "similarity_top_k": self.similarity_top_k,
+            # Clip 3 config
+            "hybrid_enabled": self.enable_hybrid,
+            "reranking_enabled": self.enable_reranking,
+            "bm25_top_k": self.bm25_top_k,
+            "rerank_top_n": self.rerank_top_n,
+            "last_query_metrics": self.last_query_metrics,
+        }
+

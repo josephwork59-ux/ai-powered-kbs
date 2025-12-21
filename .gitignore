@@ -1,0 +1,64 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+ENV/
+*.env
+*.env.local
+
+# Node.js
+node_modules/
+.npm
+.next/
+out/
+dist/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# IDEs and Editors
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.cursor/
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Qdrant data
+qdrant_storage/
+*.qdrant
+
+# Data files - allow demo CSV files
+# Exclude all CSV files in data folders, but allow sample and diverse demo files
+**/data/*.csv
+!**/data/sample_it_kb.csv
+!**/data/diverse_it_kb.csv
+
+# Build artifacts
+*.pyc
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+build/
+dist/
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+.cache/
+

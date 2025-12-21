@@ -1,0 +1,54 @@
+# =============================================================================
+# IT Knowledge Base RAG Backend - Dependencies
+# =============================================================================
+# 
+# Clip 1: Basic RAG pipeline
+# Clip 2: Optimized chunking and embeddings
+# Clip 3: Hybrid retrieval, reranking, and production features
+#
+
+# -------------------------------------------------
+# Web Framework
+# -------------------------------------------------
+fastapi>=0.115.0
+uvicorn[standard]>=0.32.0
+python-multipart>=0.0.17
+
+# -------------------------------------------------
+# Environment & Data
+# -------------------------------------------------
+python-dotenv>=1.0.0
+pandas>=2.2.0
+
+# -------------------------------------------------
+# LlamaIndex Core (RAG Orchestration)
+# -------------------------------------------------
+llama-index>=0.11.0
+
+# -------------------------------------------------
+# Vector Store (Qdrant)
+# -------------------------------------------------
+llama-index-vector-stores-qdrant>=0.8.0
+qdrant-client>=1.11.0
+
+# -------------------------------------------------
+# LLM & Embeddings (OpenAI)
+# -------------------------------------------------
+openai>=1.50.0
+
+# -------------------------------------------------
+# Clip 3: Hybrid Retrieval (BM25 Keyword Search)
+# -------------------------------------------------
+# BM25 is a keyword-based ranking algorithm that complements vector search.
+# It excels at exact term matching (error codes, product names, acronyms)
+# that vector search might miss due to semantic interpretation.
+rank-bm25>=0.2.2
+
+# -------------------------------------------------
+# Clip 3: Local Reranking (No External API Required)
+# -------------------------------------------------
+# Reranking re-scores retrieved chunks using a cross-encoder model.
+# This improves precision by ordering results by relevance.
+# We use sentence-transformers for local inference (no API key needed).
+sentence-transformers>=2.2.0
+
