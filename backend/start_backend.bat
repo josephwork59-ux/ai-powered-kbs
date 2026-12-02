@@ -1,6 +1,6 @@
 @echo off
 echo ====================================
-echo Starting Clip 2 Backend Server
+echo Starting Backend Server
 echo ====================================
 echo.
 
@@ -17,6 +17,5 @@ echo.
 python main.py
 
 pause
-
 
 
