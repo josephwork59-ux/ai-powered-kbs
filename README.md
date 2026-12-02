@@ -55,7 +55,7 @@ The optimized engine now returns:
 ┌─────────────────────────────────────────────────────────────────┐
 │                        Frontend (Next.js)                        │
 │  ┌─────────────────────────────────────────────────────────┐   │
-│  │  /  - Side-by-side comparison UI                         │   │
+│  │  /  - Query UI (calls /api/query)                        │   │
 │  │  • Demo queries for each feature                         │   │
 │  │  • Severity badges, version indicators                   │   │
 │  │  • Metrics display (timing, hybrid contribution)         │   │
@@ -98,7 +98,7 @@ ai-powered-kbs/
 │   └── requirements.txt           # Python dependencies
 ├── frontend/
 │   ├── app/
-│   │   └── page.tsx               # Home page: baseline vs optimized comparison
+│   │   └── page.tsx               # Home page: ask a question via /api/query
 │   └── components/
 │       └── Panel.tsx              # Result panel (ENHANCED)
 ├── data/
