@@ -24,8 +24,8 @@ from llama_index.core import (
 from llama_index.core.node_parser import SentenceSplitter
 
 # LlamaIndex integration packages (separate installs)
-from llama_index.embeddings.openai import OpenAIEmbedding
-from llama_index.llms.openai import OpenAI
+from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.llms.ollama import Ollama
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 
 # Qdrant client
@@ -54,10 +54,11 @@ class RAGEngine:
         data_path: str,
         qdrant_url: str,
         collection_name: str,
-        openai_api_key: str,
+        ollama_base_url: str = "http://localhost:11434",
+        llm_model: str = "granite4:tiny-h",
         chunk_size: int = 512,
         chunk_overlap: int = 50,
-        embedding_model: str = "text-embedding-3-small",
+        embedding_model: str = "granite-embedding:278m",
         similarity_top_k: int = 5
     ):
         """Initialize the RAG engine with configuration parameters"""
@@ -68,7 +69,8 @@ class RAGEngine:
         self.chunk_overlap = chunk_overlap
         self.embedding_model = embedding_model
         self.similarity_top_k = similarity_top_k
-        self.openai_api_key = openai_api_key
+        self.ollama_base_url = ollama_base_url
+        self.llm_model = llm_model
         
         # -------------------------------------------------
         # Configure LlamaIndex Settings for This Engine
@@ -77,16 +79,17 @@ class RAGEngine:
         # to support multiple engines with different configurations
         
         # 1. LLM for generating final answers
-        self.llm = OpenAI(
-            model="gpt-3.5-turbo",
-            api_key=openai_api_key,
+        self.llm = Ollama(
+            model=llm_model,
+            base_url=ollama_base_url,
+            request_timeout=300.0,
             temperature=0.1  # Low temperature for more factual responses
         )
         
         # 2. Embedding model for semantic search
-        self.embed_model = OpenAIEmbedding(
-            model=embedding_model,
-            api_key=openai_api_key
+        self.embed_model = OllamaEmbedding(
+            model_name=embedding_model,
+            base_url=ollama_base_url
         )
         
         # 3. Node parser for chunking documents
@@ -227,7 +230,7 @@ class RAGEngine:
         # Step 3b: Build the index with instance-specific settings
         # This single call does a lot:
         #   - Chunks each document using our SentenceSplitter
-        #   - Creates embeddings using OpenAI's embedding model
+        #   - Creates embeddings using the Ollama embedding model
         #   - Stores everything in Qdrant
         self.index = VectorStoreIndex.from_documents(
             self.documents,

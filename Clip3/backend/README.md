@@ -4,7 +4,7 @@
 
 - Python 3.9 or higher
 - pip (Python package manager)
-- OpenAI API key
+- Ollama running locally (`ollama pull granite4:tiny-h` and `ollama pull granite-embedding:278m`)
 
 ## Installation Steps
 
@@ -49,8 +49,8 @@ copy .env.example .env  # Windows
 # or
 cp .env.example .env    # macOS/Linux
 
-# Edit .env and add your OpenAI API key
-# OPENAI_API_KEY=sk-your-key-here
+# Optional: override OLLAMA_* settings
+# OLLAMA_BASE_URL=http://localhost:11434
 ```
 
 ### 5. Ensure Qdrant is Running
@@ -155,11 +155,10 @@ docker logs qdrant-it-kb
 docker restart qdrant-it-kb
 ```
 
-### OpenAI API Errors
+### Ollama errors
 
-- Verify your API key is correct in `.env`
-- Check your OpenAI account has sufficient credits
-- Ensure no extra spaces in the API key
+- Verify `OLLAMA_BASE_URL` in `.env` (if set)
+- Check Ollama is running and models are pulled
 
 ### Data Loading Errors
 

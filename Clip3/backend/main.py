@@ -8,7 +8,7 @@ questions about IT support issues.
 Architecture:
   - LlamaIndex: RAG orchestration framework
   - Qdrant: Vector database for similarity search
-  - OpenAI: Embeddings and LLM for answer generation
+  - Ollama (local): Embeddings and LLM for answer generation
 
 Clip Progression:
   - Clip 1: Basic RAG pipeline (single engine)
@@ -46,6 +46,10 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 load_dotenv()
+
+OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "granite4:tiny-h")
+OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 
 # -------------------------------------------------
 # Global Engine References
@@ -94,7 +98,8 @@ async def lifespan(app: FastAPI):
             data_path="../data/diverse_it_kb.csv",
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=os.getenv("QDRANT_COLLECTION_NAME", "it_kb"),
-            openai_api_key=os.getenv("OPENAI_API_KEY")
+            ollama_base_url=OLLAMA_BASE_URL,
+            llm_model=OLLAMA_LLM_MODEL
         )
         await rag_engine.initialize()
         logger.info("[Clip 1] ✓ Original engine ready")
@@ -115,7 +120,7 @@ async def lifespan(app: FastAPI):
         logger.info("  Configuration (UNCHANGED since Clip 1):")
         logger.info("    • Chunk size: 512")
         logger.info("    • Chunk overlap: 50")
-        logger.info("    • Embedding: text-embedding-3-small")
+        logger.info("    • Embedding: granite-embedding:278m")
         logger.info("    • Top-K: 5")
         logger.info("    • Hybrid retrieval: NO")
         logger.info("    • Reranking: NO")
@@ -124,11 +129,12 @@ async def lifespan(app: FastAPI):
             data_path="../data/diverse_it_kb.csv",
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=QDRANT_COLLECTION_BASELINE,
-            openai_api_key=os.getenv("OPENAI_API_KEY"),
+            ollama_base_url=OLLAMA_BASE_URL,
+            llm_model=OLLAMA_LLM_MODEL,
             # Clip 1 settings (intentionally basic)
             chunk_size=512,
             chunk_overlap=50,
-            embedding_model="text-embedding-3-small",
+            embedding_model=OLLAMA_EMBED_MODEL,
             similarity_top_k=5
         )
         await rag_engine_baseline.initialize()
@@ -149,7 +155,7 @@ async def lifespan(app: FastAPI):
         logger.info("  Configuration (ENHANCED for production):")
         logger.info("    • Chunk size: 768 (larger context)")
         logger.info("    • Chunk overlap: 80 (better continuity)")
-        logger.info("    • Embedding: text-embedding-3-large (higher quality)")
+        logger.info("    • Embedding: granite-embedding:278m")
         logger.info("    • Top-K: 8 (more diverse retrieval)")
         logger.info("    • Hybrid retrieval: YES (BM25 + Vector)")
         logger.info("    • Reranking: YES (cross-encoder)")
@@ -159,11 +165,12 @@ async def lifespan(app: FastAPI):
             data_path="../data/diverse_it_kb.csv",
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=QDRANT_COLLECTION_OPTIMIZED,
-            openai_api_key=os.getenv("OPENAI_API_KEY"),
+            ollama_base_url=OLLAMA_BASE_URL,
+            llm_model=OLLAMA_LLM_MODEL,
             # Clip 2 settings (optimized chunking)
             chunk_size=768,
             chunk_overlap=80,
-            embedding_model="text-embedding-3-large",
+            embedding_model=OLLAMA_EMBED_MODEL,
             similarity_top_k=8,
             # Clip 3 settings (production features)
             enable_hybrid=True,
@@ -363,14 +370,14 @@ async def compare_engines(request: CompareRequest):
     BASELINE (Control):
       - Simple vector search only
       - Basic chunking (512 chars)
-      - Standard embeddings (text-embedding-3-small)
+      - Standard embeddings (granite-embedding:278m)
       - No reranking
     
     OPTIMIZED (Treatment):
       - Hybrid retrieval (BM25 + Vector)
       - Rich metadata awareness
       - Better chunking (768 chars)
-      - Premium embeddings (text-embedding-3-large)
+      - Premium embeddings (granite-embedding:278m)
       - Cross-encoder reranking
     
     The response includes metrics so you can see exactly
@@ -448,7 +455,7 @@ async def compare_engines(request: CompareRequest):
         baseline_config = EngineConfig(
             chunk_size=512,
             chunk_overlap=50,
-            embedding_model="text-embedding-3-small",
+            embedding_model=OLLAMA_EMBED_MODEL,
             top_k=5,
             hybrid_enabled=False,
             reranking_enabled=False,
@@ -457,7 +464,7 @@ async def compare_engines(request: CompareRequest):
         optimized_config = EngineConfig(
             chunk_size=768,
             chunk_overlap=80,
-            embedding_model="text-embedding-3-large",
+            embedding_model=OLLAMA_EMBED_MODEL,
             top_k=8,
             hybrid_enabled=True,
             reranking_enabled=True,

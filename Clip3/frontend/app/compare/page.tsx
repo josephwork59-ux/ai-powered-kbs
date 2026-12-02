@@ -7,7 +7,7 @@
  * BASELINE (Left Panel):
  *   - Simple vector search only
  *   - Basic chunking (512 chars)
- *   - Standard embeddings (text-embedding-3-small)
+ *   - Standard embeddings (granite-embedding:278m)
  *   - No hybrid retrieval
  *   - No reranking
  * 
@@ -15,7 +15,7 @@
  *   - Hybrid retrieval (BM25 + Vector)
  *   - Rich metadata awareness (severity, owner, version)
  *   - Better chunking (768 chars)
- *   - Premium embeddings (text-embedding-3-large)
+ *   - Premium embeddings (granite-embedding:278m)
  *   - Cross-encoder reranking
  * 
  * Teaching Goal:
@@ -322,7 +322,7 @@ export default function ComparePage() {
               </li>
               <li className="flex items-center gap-2">
                 <span className="text-slate-400">•</span>
-                Embedding: text-embedding-3-small
+                Embedding: granite-embedding:278m
               </li>
               <li className="flex items-center gap-2">
                 <span className="text-slate-400">•</span>
@@ -358,7 +358,7 @@ export default function ComparePage() {
               </li>
               <li className="flex items-center gap-2">
                 <span className="text-indigo-400">•</span>
-                Embedding: text-embedding-3-large
+                Embedding: granite-embedding:278m
                 <span className="text-xs text-indigo-500">(premium)</span>
               </li>
               <li className="flex items-center gap-2">

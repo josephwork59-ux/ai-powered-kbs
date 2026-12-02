@@ -116,7 +116,7 @@ Clip3/
 - Python 3.10+
 - Node.js 18+
 - Docker (for Qdrant)
-- OpenAI API Key
+- Ollama running locally (`ollama pull granite4:tiny-h` and `ollama pull granite-embedding:278m`)
 
 ### 1. Start Qdrant
 ```bash
@@ -137,7 +137,7 @@ python -m venv venv
 pip install -r requirements.txt
 
 # Create .env file
-echo "OPENAI_API_KEY=your-key-here" > .env
+echo "OLLAMA_BASE_URL=http://localhost:11434" > .env
 
 # Start server
 python main.py
@@ -192,7 +192,7 @@ Legacy SSO migration steps
 |-----------|----------|-------------------|
 | Chunk Size | 512 | 768 |
 | Chunk Overlap | 50 | 80 |
-| Embedding | text-embedding-3-small | text-embedding-3-large |
+| Embedding | granite-embedding:278m | granite-embedding:278m |
 | Top-K | 5 | 8 |
 | Hybrid Retrieval | ❌ | ✅ BM25 + Vector |
 | Reranking | ❌ | ✅ cross-encoder |
