@@ -7,58 +7,42 @@ __pycache__/
 env/
 venv/
 ENV/
-*.env
-*.env.local
+backend/venv/
+backend/.env
 
 # Node.js
 node_modules/
-.npm
 .next/
-out/
-dist/
-*.log
-npm-debug.log*
-yarn-debug.log*
-yarn-error.log*
+frontend/node_modules/
+frontend/.next/
 
-# IDEs and Editors
+# Data files (keep demo files)
+data/*.csv
+!data/sample_it_kb.csv
+!data/diverse_it_kb.csv
+!data/README.md
+
+# Documentation (internal notes, not for GitHub)
+docs/
+
+# IDEs
 .vscode/
 .idea/
 *.swp
 *.swo
 *~
-.cursor/
 
 # OS
 .DS_Store
 Thumbs.db
-desktop.ini
-
-# Qdrant data
-qdrant_storage/
-*.qdrant
-
-# Data files - allow demo CSV files
-# Exclude all CSV files in data folders, but allow sample and diverse demo files
-**/data/*.csv
-!**/data/sample_it_kb.csv
-!**/data/diverse_it_kb.csv
-
-# Build artifacts
-*.pyc
-.pytest_cache/
-.coverage
-htmlcov/
-*.egg-info/
-build/
-dist/
 
 # Logs
 *.log
-logs/
 
-# Temporary files
-*.tmp
-*.temp
-.cache/
+# Qdrant data
+qdrant_storage/
 
+# Environment files
+.env
+*.env
+.env

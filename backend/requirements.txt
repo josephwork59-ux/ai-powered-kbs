@@ -2,9 +2,9 @@
 # IT Knowledge Base RAG Backend - Dependencies
 # =============================================================================
 # 
-# Clip 1: Basic RAG pipeline
-# Clip 2: Optimized chunking and embeddings
-# Clip 3: Hybrid retrieval, reranking, and production features
+# Basic RAG pipeline
+# Optimized chunking and embeddings
+# Hybrid retrieval, reranking, and production features
 #
 
 # -------------------------------------------------
@@ -38,7 +38,7 @@ llama-index-llms-ollama
 llama-index-embeddings-ollama
 
 # -------------------------------------------------
-# Clip 3: Hybrid Retrieval (BM25 Keyword Search)
+# Hybrid Retrieval (BM25 Keyword Search)
 # -------------------------------------------------
 # BM25 is a keyword-based ranking algorithm that complements vector search.
 # It excels at exact term matching (error codes, product names, acronyms)
