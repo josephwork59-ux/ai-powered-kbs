@@ -55,7 +55,7 @@ The optimized engine now returns:
 ┌─────────────────────────────────────────────────────────────────┐
 │                        Frontend (Next.js)                        │
 │  ┌─────────────────────────────────────────────────────────┐   │
-│  │  /compare - Side-by-side comparison UI                   │   │
+│  │  /  - Side-by-side comparison UI                         │   │
 │  │  • Demo queries for each feature                         │   │
 │  │  • Severity badges, version indicators                   │   │
 │  │  • Metrics display (timing, hybrid contribution)         │   │
@@ -98,8 +98,7 @@ ai-powered-kbs/
 │   └── requirements.txt           # Python dependencies
 ├── frontend/
 │   ├── app/
-│   │   ├── page.tsx               # Home page
-│   │   └── compare/page.tsx       # Comparison view (ENHANCED)
+│   │   └── page.tsx               # Home page: baseline vs optimized comparison
 │   └── components/
 │       └── Panel.tsx              # Result panel (ENHANCED)
 ├── data/
@@ -151,8 +150,7 @@ npm run dev
 ```
 
 ### 4. Open the App
-- **Home**: http://localhost:3000
-- **Comparison**: http://localhost:3000/compare
+- **Home (comparison UI)**: http://localhost:3000
 
 ---
 
@@ -240,7 +238,7 @@ For teaching, walk through these files in order:
 2. `backend/rag_engine_optimized.py` - All Clip 3 features with comments
 3. `backend/main.py` - Compare endpoint showing both engines
 4. `data/diverse_it_kb.csv` - Rich metadata structure
-5. `frontend/app/compare/page.tsx` - UI showing differences
+5. `frontend/app/page.tsx` - UI showing differences
 
 ---
 
