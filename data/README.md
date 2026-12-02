@@ -2,9 +2,6 @@
 
 ## Files
 
-### `sample_it_kb.csv`
-A small starter dataset with 16 IT helpdesk articles. Good for initial testing and understanding the data format.
-
 ### `diverse_it_kb.csv` 
 The production dataset with 46 diverse IT articles covering:
 - VPN (general, evening peak, morning rush, authentication, MFA)

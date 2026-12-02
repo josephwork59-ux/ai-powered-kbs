@@ -18,7 +18,6 @@ frontend/.next/
 
 # Data files (keep demo files)
 data/*.csv
-!data/sample_it_kb.csv
 !data/diverse_it_kb.csv
 !data/README.md
 

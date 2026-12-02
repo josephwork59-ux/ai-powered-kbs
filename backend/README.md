@@ -70,8 +70,7 @@ docker-compose up -d
 
 Ensure you have the IT knowledge base CSV file in the `data/` folder:
 
-- Use `data/sample_it_kb.csv` for testing (already included)
-- Or download the full dataset from Kaggle and save as `data/it_kb.csv`
+- `data/diverse_it_kb.csv` is the dataset used by the app (already included)
 
 ### 7. Run the Backend
 
@@ -162,7 +161,7 @@ docker restart qdrant-it-kb
 
 ### Data Loading Errors
 
-- Check that `data/sample_it_kb.csv` exists
+- Check that `data/diverse_it_kb.csv` exists
 - Verify CSV file is not corrupted
 - Ensure file has proper headers
 
