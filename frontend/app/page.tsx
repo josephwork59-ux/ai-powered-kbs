@@ -94,7 +94,7 @@ export default function HomePage() {
         <div className="mb-8">
           <h1 className="text-4xl font-bold text-slate-900 mb-2">IT Knowledge Base</h1>
           <p className="text-slate-600 text-lg">
-            Ask a question and get an answer grounded in the knowledge base (local Ollama + Qdrant)
+            Ask a question and get an answer grounded in the knowledge base (hybrid retrieval + reranking, local Ollama + Qdrant)
           </p>
         </div>
 
@@ -159,7 +159,9 @@ export default function HomePage() {
             sources={result.sources}
             chunksRetrieved={result.chunks_retrieved}
             uniqueDocuments={result.unique_documents}
-            isOptimized={false}
+            metrics={result.metrics}
+            showEnhancements={true}
+            isOptimized={true}
           />
         )}
 

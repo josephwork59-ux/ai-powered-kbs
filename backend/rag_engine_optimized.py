@@ -2,7 +2,7 @@
 Clip 3: Optimized RAG Engine with Production Enhancements
 =========================================================
 
-This module extends the Clip 2 optimized engine with production-ready features:
+This module provides an optimized engine with production-ready features:
 
   1. METADATA ENRICHMENT
      - Rich metadata fields (severity, owner, version, last_updated)
@@ -24,7 +24,6 @@ This module extends the Clip 2 optimized engine with production-ready features:
      - Retrieval timing, chunk counts, hybrid match indicators
      - Simple signals for monitoring RAG health
 
-IMPORTANT: The baseline engine (rag_engine.py) remains UNCHANGED.
            All enhancements here show the "production-optimized" state.
 
 Why This Matters for Production RAG:
@@ -97,8 +96,6 @@ class OptimizedRAGEngine:
     
     Teaching Note:
     --------------
-    Compare this to the baseline engine to see what "production-ready" means.
-    The baseline works; this engine works RELIABLY at scale.
     """
     
     def __init__(

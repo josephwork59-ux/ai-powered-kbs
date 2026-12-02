@@ -13,7 +13,7 @@ The production dataset with 46 diverse IT articles covering:
 - Remote Work (home bandwidth, best practices)
 - Applications (timeouts, retries, health checks)
 
-**This is the dataset used by the demo** - it's designed to show clear differences between baseline and optimized RAG engines.
+**This is the dataset used by the demo** - it has rich metadata for demonstrating hybrid retrieval, reranking and metadata-aware answers.
 
 ## Data Format
 

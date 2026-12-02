@@ -2,7 +2,7 @@
 
 ## 🎯 Course: Optimizing & Maintaining RAG-Enabled Knowledge Bases at Scale
 
-Pluralsight course demo: a baseline RAG engine compared against an optimized, production-ready engine (hybrid retrieval, reranking, rich metadata), running fully on local Ollama models.
+Pluralsight course demo: an optimized, production-ready RAG engine (hybrid retrieval, reranking, rich metadata), running fully on local Ollama models.
 
 ### Clip Progression
 | Clip | Focus | What You Learn |
@@ -65,22 +65,18 @@ The optimized engine now returns:
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                       Backend (FastAPI)                          │
-│  ┌──────────────────────┐  ┌──────────────────────────────┐   │
-│  │   Baseline Engine    │  │    Optimized Engine (v3)     │   │
-│  │   (rag_engine.py)    │  │  (rag_engine_optimized.py)   │   │
-│  │                      │  │                              │   │
-│  │  • Vector only       │  │  • Hybrid (BM25 + Vector)    │   │
-│  │  • 512 chunks        │  │  • 768 chunks                │   │
-│  │  • small embeddings  │  │  • large embeddings          │   │
-│  │  • No reranking      │  │  • Cross-encoder reranking   │   │
-│  │  • Basic metadata    │  │  • Rich metadata             │   │
-│  └──────────────────────┘  └──────────────────────────────┘   │
+│  ┌──────────────────────────────────────────────────────┐    │
+│  │        Optimized Engine (rag_engine_optimized.py)     │    │
+│  │  • Hybrid retrieval (BM25 + Vector)                   │    │
+│  │  • 768-char chunks, granite-embedding:278m            │    │
+│  │  • Cross-encoder reranking                            │    │
+│  │  • Rich metadata (severity, owner, version)           │    │
+│  └──────────────────────────────────────────────────────┘    │
 └─────────────────────────────────────────────────────────────────┘
                               │
                               ▼
 ┌─────────────────────────────────────────────────────────────────┐
 │                     Qdrant (Vector Store)                        │
-│  • it_kb_baseline collection                                    │
 │  • it_kb_optimized_v3 collection                                │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -93,8 +89,7 @@ The optimized engine now returns:
 ai-powered-kbs/
 ├── backend/
 │   ├── main.py                    # FastAPI app (/api/query, /api/stats)
-│   ├── rag_engine.py              # Baseline RAG engine (UNCHANGED)
-│   ├── rag_engine_optimized.py    # Clip 3 optimized engine (NEW)
+│   ├── rag_engine_optimized.py    # Optimized RAG engine
 │   └── requirements.txt           # Python dependencies
 ├── frontend/
 │   ├── app/
@@ -174,7 +169,7 @@ How do I escalate a severe VPN outage affecting multiple users?
 ```
 VPN troubleshooting guide
 ```
-→ Optimized returns v2.0 (Jan 2025), baseline shows v1.0
+→ Returns v2.0 (Jan 2025) over outdated v1.0
 
 ### 4. Keyword Matching
 ```
@@ -184,17 +179,17 @@ Legacy SSO migration steps
 
 ---
 
-## 🔧 Configuration Comparison
+## 🔧 Configuration
 
-| Parameter | Baseline | Optimized (Clip 3) |
-|-----------|----------|-------------------|
-| Chunk Size | 512 | 768 |
-| Chunk Overlap | 50 | 80 |
-| Embedding | granite-embedding:278m | granite-embedding:278m |
-| Top-K | 5 | 8 |
-| Hybrid Retrieval | ❌ | ✅ BM25 + Vector |
-| Reranking | ❌ | ✅ cross-encoder |
-| Rich Metadata | ❌ | ✅ severity, owner, version |
+| Parameter | Value |
+|-----------|-------|
+| Chunk Size | 768 |
+| Chunk Overlap | 80 |
+| Embedding | granite-embedding:278m |
+| Top-K | 8 |
+| Hybrid Retrieval | BM25 + Vector |
+| Reranking | cross-encoder |
+| Rich Metadata | severity, owner, version |
 
 ---
 
@@ -234,11 +229,10 @@ After this clip, students will understand:
 
 For teaching, walk through these files in order:
 
-1. `backend/rag_engine.py` - Baseline (simple, unchanged)
-2. `backend/rag_engine_optimized.py` - All Clip 3 features with comments
-3. `backend/main.py` - Compare endpoint showing both engines
-4. `data/diverse_it_kb.csv` - Rich metadata structure
-5. `frontend/app/page.tsx` - UI showing differences
+1. `backend/rag_engine_optimized.py` - Optimized engine with comments
+2. `backend/main.py` - FastAPI app and endpoints
+3. `data/diverse_it_kb.csv` - Rich metadata structure
+4. `frontend/app/page.tsx` - Query UI
 
 ---
 

@@ -10,13 +10,6 @@ Architecture:
   - Qdrant: Vector database for similarity search
   - Ollama (local): Embeddings and LLM for answer generation
 
-Clip Progression:
-  - Clip 1: Basic RAG pipeline (single engine)
-  - Clip 2: Baseline vs Optimized comparison (chunk size, embeddings)
-  - Clip 3: Production features (hybrid retrieval, reranking, metadata)
-
-IMPORTANT: The baseline engine remains UNCHANGED throughout all clips.
-           This allows us to demonstrate improvements clearly.
 """
 
 import os
@@ -32,10 +25,7 @@ from dotenv import load_dotenv
 # -------------------------------------------------
 # RAG Engines
 # -------------------------------------------------
-# Baseline engine: Simple RAG (unchanged since Clip 1)
-from rag_engine import RAGEngine
-
-# Optimized engine: Production-ready RAG (Clip 3 enhancements)
+# Optimized engine: Production-ready RAG 
 from rag_engine_optimized import OptimizedRAGEngine
 
 # -------------------------------------------------
@@ -55,16 +45,10 @@ OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 # Global Engine References
 # -------------------------------------------------
 
-# Clip 1 engine (kept for basic /api/query endpoint)
-rag_engine: Optional[RAGEngine] = None
+rag_engine_optimized: Optional[OptimizedRAGEngine] = None
 
-# Clip 2/3: Comparison engines
-rag_engine_baseline: Optional[RAGEngine] = None          # Unchanged baseline
-rag_engine_optimized: Optional[OptimizedRAGEngine] = None  # Clip 3 optimized
-
-# Qdrant collection names
-QDRANT_COLLECTION_BASELINE = "it_kb_baseline"
-QDRANT_COLLECTION_OPTIMIZED = "it_kb_optimized_v3"  # New collection for Clip 3
+# Qdrant collection name
+QDRANT_COLLECTION_OPTIMIZED = "it_kb_optimized_v3"
 
 
 @asynccontextmanager
@@ -72,107 +56,28 @@ async def lifespan(app: FastAPI):
     """
     Application lifecycle management.
     
-    This initializes all RAG engines on startup:
-    
-    1. Original engine (Clip 1) - for backward compatibility
-    2. Baseline engine (Clip 2/3) - simple configuration, unchanged
-    3. Optimized engine (Clip 3) - production features enabled
-    
-    Teaching Note:
-    --------------
-    We initialize both engines at startup to ensure fair comparison.
-    Both use the same data, but different retrieval strategies.
+    Initializes the optimized RAG engine (hybrid retrieval, reranking,
+    rich metadata) once at startup so it is ready to answer questions.
     """
-    global rag_engine, rag_engine_baseline, rag_engine_optimized
+    global rag_engine_optimized
     
     logger.info("="*70)
-    logger.info("STARTUP: Initializing RAG Engines for Clip 3 Demo")
+    logger.info("STARTUP: Initializing RAG engine")
     logger.info("="*70)
     
     try:
-        # -------------------------------------------------
-        # Clip 1 Engine (Original - backward compatibility)
-        # -------------------------------------------------
-        logger.info("\n[Clip 1] Initializing original RAG engine...")
-        rag_engine = RAGEngine(
-            data_path="../data/diverse_it_kb.csv",
-            qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
-            collection_name=os.getenv("QDRANT_COLLECTION_NAME", "it_kb"),
-            ollama_base_url=OLLAMA_BASE_URL,
-            llm_model=OLLAMA_LLM_MODEL
-        )
-        await rag_engine.initialize()
-        logger.info("[Clip 1] ✓ Original engine ready")
-        
-        # -------------------------------------------------
-        # Baseline Engine (UNCHANGED - This is the control)
-        # -------------------------------------------------
-        # This engine uses Clip 1's simple configuration.
-        # It does NOT have:
-        #   - Hybrid retrieval
-        #   - Reranking
-        #   - Rich metadata awareness
-        # This lets us show what "before" looks like.
-        
-        logger.info("\n" + "-"*50)
-        logger.info("[BASELINE] Initializing baseline engine...")
-        logger.info("-"*50)
-        logger.info("  Configuration (UNCHANGED since Clip 1):")
-        logger.info("    • Chunk size: 512")
-        logger.info("    • Chunk overlap: 50")
-        logger.info("    • Embedding: granite-embedding:278m")
-        logger.info("    • Top-K: 5")
-        logger.info("    • Hybrid retrieval: NO")
-        logger.info("    • Reranking: NO")
-        
-        rag_engine_baseline = RAGEngine(
-            data_path="../data/diverse_it_kb.csv",
-            qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
-            collection_name=QDRANT_COLLECTION_BASELINE,
-            ollama_base_url=OLLAMA_BASE_URL,
-            llm_model=OLLAMA_LLM_MODEL,
-            # Clip 1 settings (intentionally basic)
-            chunk_size=512,
-            chunk_overlap=50,
-            embedding_model=OLLAMA_EMBED_MODEL,
-            similarity_top_k=5
-        )
-        await rag_engine_baseline.initialize()
-        logger.info("[BASELINE] ✓ Baseline engine ready (control group)")
-        
-        # -------------------------------------------------
-        # Optimized Engine (CLIP 3 - All Production Features)
-        # -------------------------------------------------
-        # This engine has everything enabled:
-        #   - Rich metadata (severity, owner, version, error_code)
-        #   - Hybrid retrieval (BM25 + Vector)
-        #   - Cross-encoder reranking
-        #   - Performance metrics collection
-        
-        logger.info("\n" + "-"*50)
-        logger.info("[OPTIMIZED] Initializing Clip 3 optimized engine...")
-        logger.info("-"*50)
-        logger.info("  Configuration (ENHANCED for production):")
-        logger.info("    • Chunk size: 768 (larger context)")
-        logger.info("    • Chunk overlap: 80 (better continuity)")
-        logger.info("    • Embedding: granite-embedding:278m")
-        logger.info("    • Top-K: 8 (more diverse retrieval)")
-        logger.info("    • Hybrid retrieval: YES (BM25 + Vector)")
-        logger.info("    • Reranking: YES (cross-encoder)")
-        logger.info("    • Rich metadata: YES")
-        
         rag_engine_optimized = OptimizedRAGEngine(
             data_path="../data/diverse_it_kb.csv",
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=QDRANT_COLLECTION_OPTIMIZED,
             ollama_base_url=OLLAMA_BASE_URL,
             llm_model=OLLAMA_LLM_MODEL,
-            # Clip 2 settings (optimized chunking)
+            # Chunking
             chunk_size=768,
             chunk_overlap=80,
             embedding_model=OLLAMA_EMBED_MODEL,
             similarity_top_k=8,
-            # Clip 3 settings (production features)
+            # Production features
             enable_hybrid=True,
             enable_reranking=True,
             bm25_top_k=5,
@@ -186,7 +91,7 @@ async def lifespan(app: FastAPI):
         logger.info("")
         logger.info("Demo Endpoints:")
         logger.info("  • GET  /                    - Health check")
-        logger.info("  • POST /api/query           - Single engine query (Clip 1)")
+        logger.info("  • POST /api/query           - Query the knowledge base")
         logger.info("  • GET  /api/stats           - Engine statistics")
         logger.info("="*70 + "\n")
         
@@ -205,7 +110,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="IT Knowledge Base RAG API",
-    description="RAG-powered API for IT knowledge base queries (Clip 3)",
+    description="RAG-powered API for IT knowledge base queries",
     version="3.0.0",
     lifespan=lifespan
 )
@@ -241,7 +146,7 @@ class Source(BaseModel):
     system: str
     category: str
     snippet: str
-    # Clip 3: Rich metadata fields
+    # Rich metadata fields
     severity: Optional[str] = None
     owner: Optional[str] = None
     version: Optional[str] = None
@@ -252,7 +157,7 @@ class Source(BaseModel):
 
 class Metrics(BaseModel):
     """
-    Clip 3: Operational metrics for monitoring RAG health.
+    Operational metrics for monitoring RAG health.
     
     These metrics help you understand:
     - How long retrieval takes
@@ -276,7 +181,7 @@ class QueryResponse(BaseModel):
     sources: List[Source]
     chunks_retrieved: Optional[int] = None
     unique_documents: Optional[int] = None
-    # Clip 3: Include metrics
+    # Include metrics
     metrics: Optional[Dict[str, Any]] = None
 
 
@@ -289,7 +194,7 @@ async def root():
     """Health check endpoint"""
     return {
         "status": "healthy",
-        "message": "IT Knowledge Base RAG API (Clip 3)",
+        "message": "IT Knowledge Base RAG API",
         "version": "3.0.0",
         "features": {
             "hybrid_retrieval": True,
@@ -302,11 +207,10 @@ async def root():
 @app.post("/api/query", response_model=QueryResponse)
 async def query_knowledge_base(request: QueryRequest):
     """
-    Single engine query (Clip 1 compatibility).
-    
-    Uses the original RAG engine for basic queries.
+    Query the knowledge base using the optimized RAG engine
+    (hybrid retrieval, reranking, rich metadata).
     """
-    if not rag_engine:
+    if not rag_engine_optimized:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
     
     if not request.question.strip():
@@ -314,7 +218,7 @@ async def query_knowledge_base(request: QueryRequest):
     
     try:
         logger.info(f"[/api/query] Processing: {request.question}")
-        result = await rag_engine.query(request.question)
+        result = await rag_engine_optimized.query(request.question)
         return QueryResponse(**result)
     except Exception as e:
         logger.error(f"Query error: {e}")
@@ -323,23 +227,10 @@ async def query_knowledge_base(request: QueryRequest):
 
 @app.get("/api/stats")
 async def get_stats():
-    """
-    Get statistics about both RAG engines.
-    
-    Useful for debugging and understanding the system state.
-    """
-    stats = {
-        "baseline": None,
-        "optimized": None,
-    }
-    
-    if rag_engine_baseline:
-        stats["baseline"] = await rag_engine_baseline.get_stats()
-    
-    if rag_engine_optimized:
-        stats["optimized"] = await rag_engine_optimized.get_stats()
-    
-    return stats
+    """Get statistics about the RAG engine (useful for debugging)."""
+    if not rag_engine_optimized:
+        raise HTTPException(status_code=503, detail="RAG engine not initialized")
+    return await rag_engine_optimized.get_stats()
 
 
 # -------------------------------------------------

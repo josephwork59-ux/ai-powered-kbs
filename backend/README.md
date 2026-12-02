@@ -191,7 +191,7 @@ logging.basicConfig(level=logging.DEBUG)  # More verbose
 
 ### Testing Changes
 
-After modifying `rag_engine.py`, restart the server to rebuild the index with new settings.
+After modifying `rag_engine_optimized.py`, restart the server to rebuild the index with new settings.
 
 ## Next Steps
 
