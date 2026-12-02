@@ -187,7 +187,6 @@ async def lifespan(app: FastAPI):
         logger.info("Demo Endpoints:")
         logger.info("  • GET  /                    - Health check")
         logger.info("  • POST /api/query           - Single engine query (Clip 1)")
-        logger.info("  • POST /api/compare         - Baseline vs Optimized comparison")
         logger.info("  • GET  /api/stats           - Engine statistics")
         logger.info("="*70 + "\n")
         
@@ -281,42 +280,6 @@ class QueryResponse(BaseModel):
     metrics: Optional[Dict[str, Any]] = None
 
 
-class CompareRequest(BaseModel):
-    question: str
-    
-    model_config = ConfigDict(
-        json_schema_extra={
-            "example": {
-                "question": "Error code ERR-1302 VPN connection refused"
-            }
-        }
-    )
-
-
-class EngineConfig(BaseModel):
-    """Configuration summary for an engine"""
-    chunk_size: int
-    chunk_overlap: int
-    embedding_model: str
-    top_k: int
-    hybrid_enabled: bool = False
-    reranking_enabled: bool = False
-
-
-class CompareResponse(BaseModel):
-    """
-    Clip 3: Enhanced comparison response.
-    
-    Returns results from both engines plus their configurations
-    so the frontend can clearly show what's different.
-    """
-    baseline: QueryResponse
-    optimized: QueryResponse
-    # Clip 3: Include configurations for display
-    baseline_config: Optional[EngineConfig] = None
-    optimized_config: Optional[EngineConfig] = None
-
-
 # -------------------------------------------------
 # API Endpoints
 # -------------------------------------------------
@@ -355,130 +318,6 @@ async def query_knowledge_base(request: QueryRequest):
         return QueryResponse(**result)
     except Exception as e:
         logger.error(f"Query error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
-
-@app.post("/api/compare", response_model=CompareResponse)
-async def compare_engines(request: CompareRequest):
-    """
-    Compare Baseline vs Optimized RAG Engines.
-    
-    Clip 3 Enhancement:
-    ------------------
-    This endpoint now shows the full difference between:
-    
-    BASELINE (Control):
-      - Simple vector search only
-      - Basic chunking (512 chars)
-      - Standard embeddings (granite-embedding:278m)
-      - No reranking
-    
-    OPTIMIZED (Treatment):
-      - Hybrid retrieval (BM25 + Vector)
-      - Rich metadata awareness
-      - Better chunking (768 chars)
-      - Premium embeddings (granite-embedding:278m)
-      - Cross-encoder reranking
-    
-    The response includes metrics so you can see exactly
-    how each feature contributes to better results.
-    
-    Demo Queries to Try:
-    -------------------
-    1. "Error code ERR-1302 VPN" 
-       → Hybrid retrieval catches exact error code match
-       
-    2. "How do I escalate a severe VPN outage?"
-       → Reranking promotes Critical severity documents
-       
-    3. "Legacy SSO migration steps"
-       → BM25 matches "Legacy SSO" exact phrase
-       
-    4. "VPN troubleshooting guide"
-       → Optimized returns v2.0 (Jan 2025), baseline might show v1.0
-    """
-    if not rag_engine_baseline or not rag_engine_optimized:
-        raise HTTPException(
-            status_code=503,
-            detail="Comparison engines not initialized"
-        )
-    
-    if not request.question.strip():
-        raise HTTPException(status_code=400, detail="Question cannot be empty")
-    
-    try:
-        logger.info("")
-        logger.info("="*70)
-        logger.info(f"[COMPARISON] Query: {request.question}")
-        logger.info("="*70)
-        
-        # -------------------------------------------------
-        # Run Baseline Query
-        # -------------------------------------------------
-        logger.info("\n--- BASELINE ENGINE ---")
-        baseline_result = await rag_engine_baseline.query(request.question)
-        logger.info(f"[BASELINE] ✓ Retrieved {baseline_result.get('unique_documents', 0)} documents")
-        
-        # -------------------------------------------------
-        # Run Optimized Query
-        # -------------------------------------------------
-        logger.info("\n--- OPTIMIZED ENGINE (Clip 3) ---")
-        optimized_result = await rag_engine_optimized.query(request.question)
-        logger.info(f"[OPTIMIZED] ✓ Retrieved {optimized_result.get('unique_documents', 0)} documents")
-        
-        # -------------------------------------------------
-        # Log Comparison Summary
-        # -------------------------------------------------
-        logger.info("\n--- COMPARISON SUMMARY ---")
-        
-        baseline_sources = [s.get('title', '') for s in baseline_result.get('sources', [])]
-        optimized_sources = [s.get('title', '') for s in optimized_result.get('sources', [])]
-        
-        logger.info(f"Baseline sources: {baseline_sources[:3]}")
-        logger.info(f"Optimized sources: {optimized_sources[:3]}")
-        
-        # Check for differences
-        if baseline_sources != optimized_sources:
-            logger.info("→ SOURCE ORDER DIFFERS (optimization working!)")
-        
-        # Check for BM25 contribution
-        metrics = optimized_result.get('metrics', {})
-        bm25_unique = metrics.get('hybrid_unique_from_bm25', 0)
-        if bm25_unique > 0:
-            logger.info(f"→ BM25 contributed {bm25_unique} unique documents (hybrid working!)")
-        
-        logger.info("="*70 + "\n")
-        
-        # -------------------------------------------------
-        # Build Response with Configurations
-        # -------------------------------------------------
-        baseline_config = EngineConfig(
-            chunk_size=512,
-            chunk_overlap=50,
-            embedding_model=OLLAMA_EMBED_MODEL,
-            top_k=5,
-            hybrid_enabled=False,
-            reranking_enabled=False,
-        )
-        
-        optimized_config = EngineConfig(
-            chunk_size=768,
-            chunk_overlap=80,
-            embedding_model=OLLAMA_EMBED_MODEL,
-            top_k=8,
-            hybrid_enabled=True,
-            reranking_enabled=True,
-        )
-        
-        return CompareResponse(
-            baseline=QueryResponse(**baseline_result),
-            optimized=QueryResponse(**optimized_result),
-            baseline_config=baseline_config,
-            optimized_config=optimized_config,
-        )
-        
-    except Exception as e:
-        logger.error(f"Comparison error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
 
 

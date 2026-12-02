@@ -92,7 +92,7 @@ The optimized engine now returns:
 ```
 ai-powered-kbs/
 ├── backend/
-│   ├── main.py                    # FastAPI app with /api/compare endpoint
+│   ├── main.py                    # FastAPI app (/api/query, /api/stats)
 │   ├── rag_engine.py              # Baseline RAG engine (UNCHANGED)
 │   ├── rag_engine_optimized.py    # Clip 3 optimized engine (NEW)
 │   └── requirements.txt           # Python dependencies
