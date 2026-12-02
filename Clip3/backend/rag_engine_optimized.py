@@ -56,8 +56,8 @@ from llama_index.core.retrievers import BaseRetriever
 # -------------------------------------------------
 # LlamaIndex Integration Packages
 # -------------------------------------------------
-from llama_index.embeddings.openai import OpenAIEmbedding
-from llama_index.llms.openai import OpenAI
+from llama_index.embeddings.ollama import OllamaEmbedding
+from llama_index.llms.ollama import Ollama
 from llama_index.vector_stores.qdrant import QdrantVectorStore
 
 # -------------------------------------------------
@@ -106,13 +106,14 @@ class OptimizedRAGEngine:
         data_path: str,
         qdrant_url: str,
         collection_name: str,
-        openai_api_key: str,
+        ollama_base_url: str = "http://localhost:11434",
+        llm_model: str = "granite4:tiny-h",
         # -------------------------------------------------
         # Clip 2 Parameters (inherited from optimized config)
         # -------------------------------------------------
         chunk_size: int = 768,           # Larger chunks = more context
         chunk_overlap: int = 80,          # More overlap = better continuity
-        embedding_model: str = "text-embedding-3-large",  # Higher quality embeddings
+        embedding_model: str = "granite-embedding:278m",  # Higher quality embeddings
         similarity_top_k: int = 8,        # More diverse retrieval
         # -------------------------------------------------
         # Clip 3 Parameters (NEW production features)
@@ -137,7 +138,8 @@ class OptimizedRAGEngine:
         self.data_path = data_path
         self.qdrant_url = qdrant_url
         self.collection_name = collection_name
-        self.openai_api_key = openai_api_key
+        self.ollama_base_url = ollama_base_url
+        self.llm_model = llm_model
         
         # Chunk settings (Clip 2)
         self.chunk_size = chunk_size
@@ -156,16 +158,17 @@ class OptimizedRAGEngine:
         # -------------------------------------------------
         
         # LLM for generating final answers
-        self.llm = OpenAI(
-            model="gpt-4o-mini",
-            api_key=openai_api_key,
+        self.llm = Ollama(
+            model=llm_model,
+            base_url=ollama_base_url,
+            request_timeout=300.0,
             temperature=0.1  # Low temperature for factual responses
         )
         
         # Embedding model for semantic search
-        self.embed_model = OpenAIEmbedding(
-            model=embedding_model,
-            api_key=openai_api_key
+        self.embed_model = OllamaEmbedding(
+            model_name=embedding_model,
+            base_url=ollama_base_url
         )
         
         # Node parser for chunking documents
