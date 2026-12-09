@@ -40,6 +40,9 @@ load_dotenv()
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 # Folder whose files are all indexed (BM25 + vector). Override with SOURCE_DATA_DIR.
 SOURCE_DATA_DIR = os.path.expanduser(os.getenv("SOURCE_DATA_DIR", "~/source-data"))
+# Vision model used to describe images (charts, exhibits, photos) for indexing.
+# Set OLLAMA_VISION_MODEL="" to disable image indexing.
+OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
 OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "granite4:tiny-h")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 
@@ -74,6 +77,7 @@ async def lifespan(app: FastAPI):
             collection_name=QDRANT_COLLECTION_OPTIMIZED,
             ollama_base_url=OLLAMA_BASE_URL,
             llm_model=OLLAMA_LLM_MODEL,
+            vision_model=OLLAMA_VISION_MODEL,
             # Chunking
             chunk_size=768,
             chunk_overlap=80,

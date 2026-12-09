@@ -70,6 +70,10 @@ docker-compose up -d
 
 Put your knowledge base files in `~/source-data/` (i.e. `$HOME/source-data`). Every `.txt`, `.md`, `.csv`, `.docx`, `.pptx` and `.xlsx` file in that folder (README files excluded, other types such as images skipped) is indexed for both semantic (vector) and BM25 search.
 
+- **Images are indexed too.** Image files (`.jpg`, `.jpeg`, `.png`, `.webp`, `.gif`, `.bmp`) and pictures inside `.docx` / `.pptx` files (charts, exhibits, screenshots) are described by an Ollama vision model (default `qwen2.5vl:7b`, set `OLLAMA_VISION_MODEL` to change it, or set it to an empty string to disable). The description (transcribed text, chart titles, axes and data values) is indexed for both BM25 and vector search.
+  - Run `ollama pull qwen2.5vl:7b` first.
+  - Descriptions are made in the background, so the server starts straight away and images become searchable as they finish. On a CPU-only machine this takes about 2-3 minutes per image. Progress is in the log (`[Images]`) and `GET /api/stats` (`images`).
+  - Descriptions are cached in `backend/.image_cache/`, so each unique image is only processed once. Repeated pictures are indexed once.
 - To use a different folder, set the `SOURCE_DATA_DIR` environment variable.
 - The index is rebuilt from scratch on every startup, so **restart the backend after adding, changing or removing files**.
 - Install the parsers with the rest of the dependencies: `pip install -r requirements.txt` (adds `python-docx`, `python-pptx`, `openpyxl`).

@@ -34,6 +34,11 @@ Why This Matters for Production RAG:
 """
 
 import os
+import re
+import io
+import json
+import asyncio
+import hashlib
 import time
 import logging
 from typing import List, Dict, Any, Optional
@@ -79,7 +84,8 @@ from llama_index.core.postprocessor import SentenceTransformerRerank
 # Qdrant client
 from qdrant_client import QdrantClient
 
-SUPPORTED_EXTENSIONS = (".csv", ".txt", ".md", ".docx", ".pptx", ".xlsx")
+IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
+SUPPORTED_EXTENSIONS = (".csv", ".txt", ".md", ".docx", ".pptx", ".xlsx") + IMAGE_EXTENSIONS
 
 logger = logging.getLogger(__name__)
 
@@ -106,6 +112,7 @@ class OptimizedRAGEngine:
         qdrant_url: str,
         collection_name: str,
         ollama_base_url: str = "http://localhost:11434",
+        vision_model: Optional[str] = None,   # e.g. "qwen2.5vl:7b"; None/"" disables image indexing
         llm_model: str = "granite4:tiny-h",
         # -------------------------------------------------
         # Clip 2 Parameters (inherited from optimized config)
@@ -138,6 +145,13 @@ class OptimizedRAGEngine:
         self.qdrant_url = qdrant_url
         self.collection_name = collection_name
         self.ollama_base_url = ollama_base_url
+        self.vision_model = vision_model or None
+        self.image_cache_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".image_cache")
+        self.pending_images: List[Dict[str, Any]] = []   # images still to be described
+        self.image_stats = {"found": 0, "indexed": 0, "pending": 0, "failed": 0}
+        self._image_task = None
+        self._seen_image_shas: set = set()
+        self._cached_image_docs: List[Document] = []   # image docs from cache, found while parsing office files
         self.llm_model = llm_model
         
         # Chunk settings (Clip 2)
@@ -280,6 +294,9 @@ class OptimizedRAGEngine:
         except Exception as e:
             logger.warning(f"  LLM warm-up skipped: {type(e).__name__}: {e}")
         
+        if self.pending_images:
+            self._image_task = asyncio.create_task(self._index_pending_images())
+
         logger.info("\n" + "="*60)
         logger.info("✓ Optimized RAG Engine Ready!")
         logger.info("  Features enabled:")
@@ -333,12 +350,21 @@ class OptimizedRAGEngine:
                     documents.extend(self._load_csv_file(path))
                 elif ext in (".txt", ".md"):
                     documents.extend(self._load_text_file(path))
+                elif ext in IMAGE_EXTENSIONS:
+                    with open(path, "rb") as f:
+                        documents.extend(self._collect_image(os.path.basename(path), "", f.read()))
                 else:
                     text_by_part = self._extract_office_file(path, ext)
                     documents.extend(self._make_text_documents(path, text_by_part))
             except Exception as e:
                 logger.warning(f"  Skipping {os.path.basename(path)}: {type(e).__name__}: {e}")
 
+        documents.extend(self._cached_image_docs)
+        self._cached_image_docs = []
+        self.image_stats["pending"] = len(self.pending_images)
+        if self.image_stats["found"]:
+            logger.info(f"  Images: {self.image_stats['found']} found, "
+                        f"{self.image_stats['indexed']} from cache, {len(self.pending_images)} to describe in background")
         logger.info(f"  Loaded {len(documents)} documents from {len(files)} file(s)")
         return documents
 
@@ -371,19 +397,205 @@ class OptimizedRAGEngine:
             raise FileNotFoundError(f"No supported files {SUPPORTED_EXTENSIONS} found in: {self.data_path}")
         return files
 
+    # ------------------------------------------------------------------
+    # Image indexing (vision model -> text description -> normal indexes)
+    # ------------------------------------------------------------------
+    def _iter_pictures(self, shapes):
+        """Yield picture shapes, descending into groups."""
+        for shape in shapes:
+            if shape.shape_type == 13:        # PICTURE
+                yield shape
+            elif shape.shape_type == 6:       # GROUP
+                yield from self._iter_pictures(shape.shapes)
+
+    def _cache_path(self, sha: str) -> str:
+        tag = hashlib.md5((self.vision_model or "").encode()).hexdigest()[:8]
+        return os.path.join(self.image_cache_dir, f"{sha}_{tag}.json")
+
+    def _collect_image(self, source: str, label: str, data: bytes, context: str = "") -> List[Document]:
+        """Register an image for indexing.
+
+        Returns a Document right away if its description is already cached;
+        otherwise queues it for background description and returns [].
+        """
+        if not self.vision_model:
+            return []
+        try:
+            from PIL import Image
+            w, h = Image.open(io.BytesIO(data)).size
+        except Exception as e:
+            logger.warning(f"  Skipping unreadable image in {source}: {e}")
+            return []
+        if min(w, h) < 80 or len(data) < 4000:       # icons, bullets, logos
+            return []
+
+        sha = hashlib.sha256(data).hexdigest()
+        if sha in self._seen_image_shas:             # same picture reused (e.g. on several slides)
+            return []
+        self._seen_image_shas.add(sha)
+        self.image_stats["found"] += 1
+        number = self.image_stats["found"]
+        entry = {"source": source, "label": label, "context": context, "sha": sha, "data": data, "n": number}
+        cache = self._cache_path(sha)
+        if os.path.exists(cache):
+            try:
+                with open(cache, encoding="utf-8") as f:
+                    desc = json.load(f)["description"]
+                self.image_stats["indexed"] += 1
+                return [self._make_image_document(entry, desc)]
+            except Exception:
+                pass
+        self.pending_images.append(entry)
+        return []
+
+    def _make_image_document(self, entry: Dict[str, Any], description: str) -> Document:
+        stem = os.path.splitext(entry["source"])[0]
+        is_standalone = os.path.splitext(entry["source"])[1].lower() in IMAGE_EXTENSIONS
+        where = f" ({entry['label']})" if entry["label"] else ""
+        title = stem if is_standalone else f"{stem}{where} image {entry['n']}"
+        ctx = f"\nNearby text: {entry['context']}" if entry["context"] else ""
+        return Document(
+            text=f"Title: {title}\n\nImage (chart, exhibit, photo or diagram) described by a vision model.{ctx}\n\n{description}",
+            metadata={
+                "doc_id": f"img:{entry['sha'][:12]}", "title": title, "system": "Unknown",
+                "category": "Image", "severity": "Medium", "owner": "Unassigned", "version": "1.0",
+                "last_updated": "", "error_code": "", "priority": "Medium", "tags": "image",
+                "source_file": entry["source"],
+            },
+            id_=f"img_{entry['sha'][:16]}",
+        )
+
+    def _describe_image(self, data: bytes) -> str:
+        """Ask the vision model for a searchable text description (OCR + chart data)."""
+        import ollama
+        from PIL import Image
+        im = Image.open(io.BytesIO(data)).convert("RGB")
+        im.thumbnail((1024, 1024))
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=85)
+        prompt = ("Describe this image in detail so it can be found by text search. "
+                  "Transcribe all visible text exactly. If it is a chart, table, exhibit or diagram, "
+                  "give its title, axes, legend, every label and every data value, and state the main takeaway. "
+                  "Use plain text only, no Markdown.")
+        client = ollama.Client(host=self.ollama_base_url, timeout=1800)
+        resp = client.chat(
+            model=self.vision_model,
+            messages=[{"role": "user", "content": prompt, "images": [buf.getvalue()]}],
+            options={"num_ctx": 8192, "num_predict": 900, "temperature": 0.1},
+            keep_alive=0,      # free RAM for the answer LLM straight after
+        )
+        return resp["message"]["content"].strip()
+
+    def _add_documents_live(self, docs: List[Document]):
+        """Add documents to the running vector + BM25 indexes."""
+        nodes = self.node_parser.get_nodes_from_documents(docs)
+        self.index.insert_nodes(nodes)
+        self.documents.extend(docs)
+        self.nodes.extend(nodes)             # append-only, so the old BM25 index stays valid until swapped
+        if self.enable_hybrid:
+            self._build_bm25_index()
+
+    async def _index_pending_images(self):
+        """Background task: describe queued images one by one and index them."""
+        total = len(self.pending_images)
+        logger.info(f"[Images] Describing {total} image(s) in the background with {self.vision_model}...")
+        os.makedirs(self.image_cache_dir, exist_ok=True)
+        for k, entry in enumerate(list(self.pending_images), 1):
+            t0 = time.time()
+            try:
+                desc = await asyncio.to_thread(self._describe_image, entry["data"])
+                if not desc:
+                    raise ValueError("empty description")
+                with open(self._cache_path(entry["sha"]), "w", encoding="utf-8") as f:
+                    json.dump({"source": entry["source"], "label": entry["label"], "description": desc}, f)
+                doc = self._make_image_document(entry, desc)
+                await asyncio.to_thread(self._add_documents_live, [doc])
+                self.image_stats["indexed"] += 1
+                logger.info(f"[Images] {k}/{total} indexed: {entry['source']} {entry['label']} ({time.time()-t0:.0f}s)")
+            except Exception as e:
+                self.image_stats["failed"] += 1
+                logger.warning(f"[Images] {k}/{total} failed: {entry['source']} {entry['label']}: {type(e).__name__}: {e}")
+            self.pending_images.remove(entry)
+            self.image_stats["pending"] = len(self.pending_images)
+        logger.info(f"[Images] Done: {self.image_stats}")
+
+    def _extract_docx_sections(self, path: str) -> List[tuple]:
+        """Extract a .docx in document order, split into sections.
+
+        - Paragraphs and tables are read in the order they appear (python-docx
+          alone returns all paragraphs first, which separates a table from the
+          heading above it).
+        - A new section starts at a numbered header ("04   TITLE") or any
+          Heading-styled paragraph once the current section has content.
+        - Table rows are written as "Column: value | Column: value" and
+          prefixed with the section name, so each row stays meaningful when
+          it lands in its own chunk.
+        """
+        import re
+        import docx
+        from docx.table import Table
+        from docx.text.paragraph import Paragraph
+
+        d = docx.Document(path)
+        numbered = re.compile(r"^\w{2}\s{2,}\S")
+
+        sections: List[tuple] = []          # (label, [lines])
+        label, lines = "", []
+        image_docs: List[Document] = []     # images already described (cached)
+
+        def flush():
+            if any(l.strip() for l in lines):
+                sections.append((label, list(lines)))
+
+        for child in d.element.body.iterchildren():
+            tag = child.tag.rsplit("}", 1)[-1]
+            if tag == "p":
+                para = Paragraph(child, d)
+                text = para.text.strip()
+                # Pictures usually sit in paragraphs without any text, so collect
+                # them before the empty-paragraph skip below.
+                for rid in child.xpath(".//a:blip/@r:embed"):
+                    try:
+                        blob = d.part.related_parts[rid].blob
+                    except KeyError:
+                        continue
+                    ctx = " ".join(lines[-3:])[:300]
+                    image_docs.extend(self._collect_image(os.path.basename(path), label, blob, ctx))
+                if not text:
+                    continue
+                style = (para.style.name or "") if para.style is not None else ""
+                is_header = bool(numbered.match(para.text)) or style.startswith("Heading")
+                if is_header and len(lines) >= 2:
+                    flush()
+                    label, lines = re.sub(r"\s+", " ", text), []
+                elif is_header and not label:
+                    label = re.sub(r"\s+", " ", text)
+                lines.append(text)
+            elif tag == "tbl":
+                table = Table(child, d)
+                rows = [[re.sub(r"\s+", " ", c.text).strip() for c in r.cells] for r in table.rows]
+                rows = [r for r in rows if any(r)]
+                if not rows:
+                    continue
+                prefix = f"[{label}] " if label else ""
+                if len(rows) > 1 and len(set(rows[0])) > 1:
+                    header = rows[0]
+                    for r in rows[1:]:
+                        cells = [f"{h}: {v}" if h else v for h, v in zip(header, r) if v]
+                        lines.append(prefix + " | ".join(cells))
+                else:
+                    for r in rows:
+                        lines.append(prefix + " | ".join(c for c in r if c))
+        flush()
+
+        self._cached_image_docs.extend(image_docs)
+        return [(lbl, "\n".join(ls)) for lbl, ls in sections]
+
     def _extract_office_file(self, path: str, ext: str) -> List[tuple]:
         """Extract text from .docx/.pptx/.xlsx as [(part_label, text), ...]."""
         parts: List[tuple] = []
         if ext == ".docx":
-            import docx
-            d = docx.Document(path)
-            lines = [p.text for p in d.paragraphs if p.text.strip()]
-            for table in d.tables:
-                for row in table.rows:
-                    cells = [c.text.strip() for c in row.cells]
-                    if any(cells):
-                        lines.append(" | ".join(cells))
-            parts.append(("", "\n".join(lines)))
+            parts = self._extract_docx_sections(path)
         elif ext == ".pptx":
             from pptx import Presentation
             prs = Presentation(path)
@@ -395,6 +607,10 @@ class OptimizedRAGEngine:
                     if getattr(shape, "has_table", False) and shape.has_table:
                         for row in shape.table.rows:
                             lines.append(" | ".join(c.text.strip() for c in row.cells))
+                for pic in self._iter_pictures(slide.shapes):
+                    self._cached_image_docs.extend(
+                        self._collect_image(os.path.basename(path), f"slide {i}", pic.image.blob,
+                                            " ".join(lines[:2])[:300]))
                 if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
                     lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
                 parts.append((f"slide {i}", "\n".join(lines)))
@@ -793,6 +1009,10 @@ Detailed answer:"""
         
         response = self.llm.complete(prompt)
         answer = str(response)
+        # The frontend renders plain text, so drop Markdown emphasis/heading
+        # symbols the model may still emit.
+        answer = re.sub(r"\*\*(.+?)\*\*", r"\1", answer)
+        answer = re.sub(r"(?m)^\s*#{1,6}\s+", "", answer)
         
         llm_time = time.time() - llm_start
         metrics["llm_generation_ms"] = round(llm_time * 1000, 2)
@@ -886,6 +1106,7 @@ Detailed answer:"""
             "reranking_enabled": self.enable_reranking,
             "bm25_top_k": self.bm25_top_k,
             "rerank_top_n": self.rerank_top_n,
+            "images": dict(self.image_stats, vision_model=self.vision_model),
             "last_query_metrics": self.last_query_metrics,
         }
 
