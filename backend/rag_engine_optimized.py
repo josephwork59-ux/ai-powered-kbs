@@ -298,14 +298,69 @@ class OptimizedRAGEngine:
            - Critical for technical troubleshooting
            - Example: "ERR-1302" matches exact error code queries
         """
+        files = self._discover_source_files()
+        logger.info(f"  Found {len(files)} source file(s): {[os.path.basename(f) for f in files]}")
+
+        documents: List[Document] = []
+        for path in files:
+            if path.lower().endswith(".csv"):
+                documents.extend(self._load_csv_file(path))
+            else:
+                documents.extend(self._load_text_file(path))
+
+        logger.info(f"  Loaded {len(documents)} documents from {len(files)} file(s)")
+        return documents
+
+    def _discover_source_files(self) -> List[str]:
+        """Return all indexable files (.csv, .txt, .md) under data_path.
+
+        data_path may be a single file or a directory (scanned recursively).
+        README and hidden files are skipped.
+        """
         if not os.path.exists(self.data_path):
-            raise FileNotFoundError(f"Data file not found: {self.data_path}")
-        
-        df = pd.read_csv(self.data_path)
-        logger.info(f"  Loading CSV with columns: {df.columns.tolist()}")
-        
+            raise FileNotFoundError(f"Data path not found: {self.data_path}")
+        if os.path.isfile(self.data_path):
+            return [self.data_path]
+
+        exts = (".csv", ".txt", ".md")
+        files = []
+        for root, dirs, names in os.walk(self.data_path):
+            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+            for name in sorted(names):
+                if name.startswith(".") or name.lower().startswith("readme"):
+                    continue
+                if name.lower().endswith(exts):
+                    files.append(os.path.join(root, name))
+        if not files:
+            raise FileNotFoundError(f"No .csv/.txt/.md files found in: {self.data_path}")
+        return files
+
+    def _load_text_file(self, path: str) -> List[Document]:
+        """Load a plain text/markdown file as a single document."""
+        with open(path, encoding="utf-8") as f:
+            text = f.read().strip()
+        if not text:
+            return []
+        stem = os.path.splitext(os.path.basename(path))[0]
+        return [Document(
+            text=text,
+            metadata={
+                "doc_id": stem, "title": stem, "system": "Unknown", "category": "General",
+                "severity": "Medium", "owner": "Unassigned", "version": "1.0",
+                "last_updated": "", "error_code": "", "priority": "Medium", "tags": "",
+                "source_file": os.path.basename(path),
+            },
+            id_=f"doc_{stem}",
+        )]
+
+    def _load_csv_file(self, path: str) -> List[Document]:
+        """Load one CSV file into documents (one per row)."""
+        source = os.path.basename(path)
+        stem = os.path.splitext(source)[0]
         documents = []
-        
+        df = pd.read_csv(path)
+        logger.info(f"  Loading {source} with columns: {df.columns.tolist()}")
+
         for idx, row in df.iterrows():
             # -------------------------------------------------
             # Build Document Text
@@ -336,7 +391,8 @@ class OptimizedRAGEngine:
             # -------------------------------------------------
             metadata = {
                 # Basic fields (Clip 1/2)
-                "doc_id": str(idx),
+                "doc_id": f"{stem}:{idx}",
+                "source_file": source,
                 "title": str(row.get('title', f'Document {idx}')),
                 "system": str(row.get('system', 'Unknown')),
                 "category": str(row.get('category', 'General')),
@@ -359,7 +415,7 @@ class OptimizedRAGEngine:
             doc = Document(
                 text=text,
                 metadata=metadata,
-                id_=f"doc_{idx}"
+                id_=f"doc_{stem}_{idx}"
             )
             documents.append(doc)
         

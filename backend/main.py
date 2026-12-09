@@ -67,7 +67,7 @@ async def lifespan(app: FastAPI):
     
     try:
         rag_engine_optimized = OptimizedRAGEngine(
-            data_path="../data/diverse_it_kb.csv",
+            data_path="../source-data",
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=QDRANT_COLLECTION_OPTIMIZED,
             ollama_base_url=OLLAMA_BASE_URL,
