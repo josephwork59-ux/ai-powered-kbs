@@ -600,8 +600,10 @@ class OptimizedRAGEngine:
             return str(int(v)) if v.is_integer() else f"{v:.4f}".rstrip("0").rstrip(".")
         return re.sub(r"\s+", " ", str(v)).strip()
 
-    def _sheet_to_text(self, name: str, sdf: "pd.DataFrame") -> str:
-        """Turn a sheet into text where every row repeats its column names.
+    def _sheet_table(self, name: str, sdf: "pd.DataFrame"):
+        """Turn a sheet into (preamble, row_lines) where every row repeats its column names.
+
+        If the sheet has no table structure, returns (plain_text, []).
 
         Without this, a row such as `Port | 10 Gbps | 4800 | 4000 | 3800 ...`
         is meaningless once it lands in a chunk that doesn't contain the header
@@ -611,7 +613,7 @@ class OptimizedRAGEngine:
         rows = [[self._cell_text(v) for v in r] for r in sdf.itertuples(index=False)]
         rows = [r for r in rows if any(r)]
         if not rows:
-            return ""
+            return "", []
         width = max(sum(1 for c in r if c) for r in rows)
         need = max(2, int(width * 0.6))
 
@@ -621,11 +623,11 @@ class OptimizedRAGEngine:
         header_idx = next((i for i in range(min(len(rows) - 1, 15))
                            if wide(rows[i]) and wide(rows[i + 1])), None)
         if header_idx is None:                      # no table structure: plain rows
-            return "\n".join(" | ".join(c for c in r if c) for r in rows)
+            return "\n".join(" | ".join(c for c in r if c) for r in rows), []
 
         header = rows[header_idx]
-        lines = [" ".join(c for r in rows[:header_idx] for c in r if c)]   # title / notes above the table
-        lines = [l for l in lines if l]
+        preamble = " ".join(c for r in rows[:header_idx] for c in r if c)   # title / notes above the table
+        lines = []
         prefix = f"[{name}] "
         for r in rows[header_idx + 1:]:
             cells = []
@@ -642,8 +644,10 @@ class OptimizedRAGEngine:
                         pass
                 cells.append(f"{h}: {v}" if h else v)
             if cells:
-                lines.append(prefix + " | ".join(cells))
-        return "\n".join(lines)
+                # one "Column: value" pair per line: far easier for a small LLM to read
+                # correctly than a single long "|"-separated line
+                lines.append(prefix.strip() + "\n" + "\n".join(cells))
+        return preamble, lines
 
     def _extract_office_file(self, path: str, ext: str) -> List[tuple]:
         """Extract text from .docx/.pptx/.xlsx as [(part_label, text), ...]."""
@@ -671,7 +675,17 @@ class OptimizedRAGEngine:
         elif ext == ".xlsx":
             sheets = pd.read_excel(path, sheet_name=None, header=None)
             for name, sdf in sheets.items():
-                parts.append((f"sheet {name}", self._sheet_to_text(str(name), sdf)))
+                preamble, row_lines = self._sheet_table(str(name), sdf)
+                if not row_lines:                       # no table structure: whole sheet as one part
+                    parts.append((f"sheet {name}", preamble))
+                    continue
+                # One document per row (or per 10 rows for very long sheets) so a retrieved
+                # chunk holds only the row(s) it is about, not dozens of look-alike neighbours.
+                group = 1 if len(row_lines) <= 500 else 10
+                for k in range(0, len(row_lines), group):
+                    label = f"sheet {name} row {k + 1}" if group == 1 else f"sheet {name} rows {k + 1}-{k + group}"
+                    body = "\n\n".join(row_lines[k:k + group])
+                    parts.append((label, f"{preamble}\n{body}" if preamble else body))
         return parts
 
     def _make_text_documents(self, path: str, parts: List[tuple]) -> List[Document]:
@@ -1008,8 +1022,22 @@ class OptimizedRAGEngine:
             )
             
             rerank_time = time.time() - rerank_start
+            logger.info("  [Rerank] scores: " + ", ".join(f"{(n.score if n.score is not None else float('nan')):.2f}" for n in final_results))
             logger.info(f"  [Rerank] Reranked to top {len(final_results)} in {rerank_time*1000:.1f}ms")
             
+            # Drop chunks the reranker scores far below the best one (keep at least 3),
+            # so a narrow question isn't answered from a pile of look-alike rows,
+            # while a broad question (many similar scores) keeps most of its context.
+            scored = [n for n in final_results if n.score is not None]
+            if scored and final_results[0].score and final_results[0].score > 0:
+                cutoff = 0.4 * final_results[0].score
+                kept = [n for n in final_results if n.score is not None and n.score >= cutoff]
+                if len(kept) < 3:
+                    kept = final_results[:3]
+                if len(kept) < len(final_results):
+                    logger.info(f"  [Rerank] kept {len(kept)}/{len(final_results)} chunks scoring >= {cutoff:.2f}")
+                final_results = kept
+
             metrics["rerank_time_ms"] = round(rerank_time * 1000, 2)
             metrics["rerank_applied"] = True
         else:
@@ -1042,7 +1070,9 @@ class OptimizedRAGEngine:
         prompt = f"""You are answering questions using only the knowledge base excerpts below.
 
 Write a thorough, detailed answer:
-- Cover every relevant point found in the excerpts; do not stop at a one-line summary.
+- For broad questions (for example "list the features"), cover every relevant point found in the excerpts; do not stop at a one-line summary.
+- If the question asks for one specific fact (a price, fee, term, speed, name or number), answer with only the entry that matches every detail in the question (same product, location, term and so on). Ignore excerpts about other products, locations or currencies, and do not list their values.
+- Quote units and currencies exactly as written in the excerpt (for example SGD or HKD); never substitute "$".
 - Organize the answer with short plain-text headings (a line ending in a colon) and "-" bullet points, as fits the question. Do not use Markdown symbols such as ** or #.
 - Include specific details such as names, numbers, locations, options and conditions when the excerpts give them.
 - Combine information from multiple excerpts, and mention which source(s) each point comes from.
