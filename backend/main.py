@@ -38,6 +38,8 @@ logger = logging.getLogger(__name__)
 load_dotenv()
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
+# Folder whose files are all indexed (BM25 + vector). Override with SOURCE_DATA_DIR.
+SOURCE_DATA_DIR = os.path.expanduser(os.getenv("SOURCE_DATA_DIR", "~/source-data"))
 OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "granite4:tiny-h")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 
@@ -67,7 +69,7 @@ async def lifespan(app: FastAPI):
     
     try:
         rag_engine_optimized = OptimizedRAGEngine(
-            data_path="../source-data",
+            data_path=SOURCE_DATA_DIR,
             qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
             collection_name=QDRANT_COLLECTION_OPTIMIZED,
             ollama_base_url=OLLAMA_BASE_URL,

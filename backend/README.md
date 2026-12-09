@@ -68,9 +68,11 @@ docker-compose up -d
 
 ### 6. Add Data
 
-Put your knowledge base files in the `source-data/` folder. Every `.csv`, `.txt` and `.md` file in it (README files excluded) is indexed for both semantic (vector) and BM25 search:
+Put your knowledge base files in `~/source-data/` (i.e. `$HOME/source-data`). Every `.txt`, `.md`, `.csv`, `.docx`, `.pptx` and `.xlsx` file in that folder (README files excluded, other types such as images skipped) is indexed for both semantic (vector) and BM25 search.
 
-- `source-data/diverse_it_kb.csv` is the dataset used by the app (already included)
+- To use a different folder, set the `SOURCE_DATA_DIR` environment variable.
+- The index is rebuilt from scratch on every startup, so **restart the backend after adding, changing or removing files**.
+- Install the parsers with the rest of the dependencies: `pip install -r requirements.txt` (adds `python-docx`, `python-pptx`, `openpyxl`).
 
 ### 7. Run the Backend
 
@@ -161,8 +163,9 @@ docker restart qdrant-it-kb
 
 ### Data Loading Errors
 
-- Check that `source-data/` contains at least one `.csv`, `.txt` or `.md` file
-- Verify CSV file is not corrupted
+- Check that `~/source-data/` (or `SOURCE_DATA_DIR`) exists and contains at least one supported file
+- Restart the backend after changing files in the folder
+- Verify the files are not corrupted (unreadable files are skipped with a warning in the log)
 - Ensure file has proper headers
 
 ### Port Already in Use
