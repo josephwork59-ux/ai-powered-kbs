@@ -24,3 +24,6 @@ ENV/
 
 
 
+
+# Cached vision-model image descriptions
+.image_cache/
