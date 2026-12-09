@@ -161,7 +161,13 @@ class OptimizedRAGEngine:
             model=llm_model,
             base_url=ollama_base_url,
             request_timeout=300.0,
-            temperature=0.1  # Low temperature for factual responses
+            temperature=0.1,  # Low temperature for factual responses
+            # Room for ~10 retrieved chunks plus a long answer. Ollama's
+            # default context (a few thousand tokens) would silently truncate
+            # the retrieved context.
+            context_window=16384,
+            additional_kwargs={"num_ctx": 16384, "num_predict": 2048},
+            keep_alive="60m",  # keep the model in memory between questions
         )
         
         # Embedding model for semantic search
@@ -263,6 +269,16 @@ class OptimizedRAGEngine:
             logger.info("\n[Step 4] Building BM25 index for hybrid retrieval...")
             self._build_bm25_index()
             logger.info("  ✓ BM25 index built")
+
+        # Warm up the LLM so the first user question doesn't pay the
+        # (minutes-long on CPU) cost of loading the model into memory.
+        try:
+            logger.info("\n[Step 5] Warming up LLM...")
+            t0 = time.time()
+            self.llm.complete("Reply with OK.")
+            logger.info(f"  ✓ LLM warm ({time.time() - t0:.1f}s)")
+        except Exception as e:
+            logger.warning(f"  LLM warm-up skipped: {type(e).__name__}: {e}")
         
         logger.info("\n" + "="*60)
         logger.info("✓ Optimized RAG Engine Ready!")
@@ -749,6 +765,7 @@ class OptimizedRAGEngine:
             context_parts.append(
                 f"[Source {i+1}]\n"
                 f"Title: {metadata.get('title', 'Unknown')}\n"
+                f"File: {metadata.get('source_file', 'Unknown')}\n"
                 f"Severity: {metadata.get('severity', 'Unknown')}\n"
                 f"Version: {metadata.get('version', '1.0')}\n"
                 f"Content: {node.get_content()}\n"
@@ -757,16 +774,22 @@ class OptimizedRAGEngine:
         context = "\n---\n".join(context_parts)
         
         # Generate answer using LLM
-        prompt = f"""Based on the following knowledge base articles, answer the user's question.
-If the information isn't in the provided context, say so clearly.
-Prioritize information from higher severity and newer version documents.
+        prompt = f"""You are answering questions using only the knowledge base excerpts below.
 
-Context:
+Write a thorough, detailed answer:
+- Cover every relevant point found in the excerpts; do not stop at a one-line summary.
+- Organize the answer with short plain-text headings (a line ending in a colon) and "-" bullet points, as fits the question. Do not use Markdown symbols such as ** or #.
+- Include specific details such as names, numbers, locations, options and conditions when the excerpts give them.
+- Combine information from multiple excerpts, and mention which source(s) each point comes from.
+- If the excerpts only partly answer the question, give what they contain and state clearly what is missing. Do not invent facts.
+- Prioritize information from higher severity and newer version documents.
+
+Knowledge base excerpts:
 {context}
 
 Question: {question}
 
-Answer:"""
+Detailed answer:"""
         
         response = self.llm.complete(prompt)
         answer = str(response)
@@ -791,8 +814,8 @@ Answer:"""
             seen_titles.add(title)
             
             # Get snippet
-            snippet = node.get_content()[:250]
-            if len(node.get_content()) > 250:
+            snippet = node.get_content()[:400]
+            if len(node.get_content()) > 400:
                 snippet += "..."
             
             source = {

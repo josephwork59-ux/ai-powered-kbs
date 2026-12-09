@@ -78,12 +78,12 @@ async def lifespan(app: FastAPI):
             chunk_size=768,
             chunk_overlap=80,
             embedding_model=OLLAMA_EMBED_MODEL,
-            similarity_top_k=8,
+            similarity_top_k=15,
             # Production features
             enable_hybrid=True,
             enable_reranking=True,
-            bm25_top_k=5,
-            rerank_top_n=5,
+            bm25_top_k=10,
+            rerank_top_n=10,
         )
         await rag_engine_optimized.initialize()
         logger.info("[OPTIMIZED] ✓ Optimized engine ready (production features)")
