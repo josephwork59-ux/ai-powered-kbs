@@ -96,8 +96,8 @@ ai-powered-kbs/
 │   │   └── page.tsx               # Home page: ask a question via /api/query
 │   └── components/
 │       └── Panel.tsx              # Result panel (ENHANCED)
-├── data/
-│   └── diverse_it_kb.csv          # KB with rich metadata (ENHANCED)
+├── source-data/
+│   └── diverse_it_kb.csv          # All .csv/.txt/.md files here are indexed
 └── docker/
     └── docker-compose.yml         # Qdrant configuration
 ```
@@ -231,7 +231,7 @@ For teaching, walk through these files in order:
 
 1. `backend/rag_engine_optimized.py` - Optimized engine with comments
 2. `backend/main.py` - FastAPI app and endpoints
-3. `data/diverse_it_kb.csv` - Rich metadata structure
+3. `source-data/diverse_it_kb.csv` - Rich metadata structure
 4. `frontend/app/page.tsx` - Query UI
 
 ---

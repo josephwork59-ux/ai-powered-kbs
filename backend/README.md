@@ -68,9 +68,9 @@ docker-compose up -d
 
 ### 6. Add Data
 
-Ensure you have the IT knowledge base CSV file in the `data/` folder:
+Put your knowledge base files in the `source-data/` folder. Every `.csv`, `.txt` and `.md` file in it (README files excluded) is indexed for both semantic (vector) and BM25 search:
 
-- `data/diverse_it_kb.csv` is the dataset used by the app (already included)
+- `source-data/diverse_it_kb.csv` is the dataset used by the app (already included)
 
 ### 7. Run the Backend
 
@@ -161,7 +161,7 @@ docker restart qdrant-it-kb
 
 ### Data Loading Errors
 
-- Check that `data/diverse_it_kb.csv` exists
+- Check that `source-data/` contains at least one `.csv`, `.txt` or `.md` file
 - Verify CSV file is not corrupted
 - Ensure file has proper headers
 
