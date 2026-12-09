@@ -591,6 +591,60 @@ class OptimizedRAGEngine:
         self._cached_image_docs.extend(image_docs)
         return [(lbl, "\n".join(ls)) for lbl, ls in sections]
 
+    @staticmethod
+    def _cell_text(v) -> str:
+        """Format a spreadsheet cell: no NaN, no trailing .0, tidy floats."""
+        if v is None or (not isinstance(v, str) and pd.isna(v)):
+            return ""
+        if isinstance(v, float):
+            return str(int(v)) if v.is_integer() else f"{v:.4f}".rstrip("0").rstrip(".")
+        return re.sub(r"\s+", " ", str(v)).strip()
+
+    def _sheet_to_text(self, name: str, sdf: "pd.DataFrame") -> str:
+        """Turn a sheet into text where every row repeats its column names.
+
+        Without this, a row such as `Port | 10 Gbps | 4800 | 4000 | 3800 ...`
+        is meaningless once it lands in a chunk that doesn't contain the header
+        row. We find the header row (the first wide row followed by another wide
+        row) and write each data row as `Column: value | Column: value`.
+        """
+        rows = [[self._cell_text(v) for v in r] for r in sdf.itertuples(index=False)]
+        rows = [r for r in rows if any(r)]
+        if not rows:
+            return ""
+        width = max(sum(1 for c in r if c) for r in rows)
+        need = max(2, int(width * 0.6))
+
+        def wide(r):
+            return sum(1 for c in r if c) >= need
+
+        header_idx = next((i for i in range(min(len(rows) - 1, 15))
+                           if wide(rows[i]) and wide(rows[i + 1])), None)
+        if header_idx is None:                      # no table structure: plain rows
+            return "\n".join(" | ".join(c for c in r if c) for r in rows)
+
+        header = rows[header_idx]
+        lines = [" ".join(c for r in rows[:header_idx] for c in r if c)]   # title / notes above the table
+        lines = [l for l in lines if l]
+        prefix = f"[{name}] "
+        for r in rows[header_idx + 1:]:
+            cells = []
+            for h, v in zip(header, r):
+                if not v or re.search(r"screenshot", h, re.I):   # skip empty cells and screenshot file names
+                    continue
+                # fractions in "saving"/"%" columns read better as percentages
+                if re.search(r"saving|%|percent|discount", h, re.I):
+                    try:
+                        f = float(v)
+                        if 0 < abs(f) < 1:
+                            v = f"{f * 100:.1f}%"
+                    except ValueError:
+                        pass
+                cells.append(f"{h}: {v}" if h else v)
+            if cells:
+                lines.append(prefix + " | ".join(cells))
+        return "\n".join(lines)
+
     def _extract_office_file(self, path: str, ext: str) -> List[tuple]:
         """Extract text from .docx/.pptx/.xlsx as [(part_label, text), ...]."""
         parts: List[tuple] = []
@@ -617,12 +671,7 @@ class OptimizedRAGEngine:
         elif ext == ".xlsx":
             sheets = pd.read_excel(path, sheet_name=None, header=None)
             for name, sdf in sheets.items():
-                lines = []
-                for _, row in sdf.iterrows():
-                    cells = [str(v).strip() for v in row if pd.notna(v) and str(v).strip()]
-                    if cells:
-                        lines.append(" | ".join(cells))
-                parts.append((f"sheet {name}", "\n".join(lines)))
+                parts.append((f"sheet {name}", self._sheet_to_text(str(name), sdf)))
         return parts
 
     def _make_text_documents(self, path: str, parts: List[tuple]) -> List[Document]:
