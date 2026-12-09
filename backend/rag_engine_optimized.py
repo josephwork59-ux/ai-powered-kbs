@@ -79,6 +79,8 @@ from llama_index.core.postprocessor import SentenceTransformerRerank
 # Qdrant client
 from qdrant_client import QdrantClient
 
+SUPPORTED_EXTENSIONS = (".csv", ".txt", ".md", ".docx", ".pptx", ".xlsx")
+
 logger = logging.getLogger(__name__)
 
 
@@ -235,6 +237,12 @@ class OptimizedRAGEngine:
         # -------------------------------------------------
         logger.info("\n[Step 2] Connecting to Qdrant vector store...")
         self.client = QdrantClient(url=self.qdrant_url)
+        # Rebuild from scratch on every startup so chunks from removed/changed
+        # files (or earlier runs) never linger. This must happen BEFORE the
+        # vector store is created, because it creates the collection on init.
+        if self.client.collection_exists(self.collection_name):
+            self.client.delete_collection(self.collection_name)
+            logger.info(f"  Dropped existing Qdrant collection: {self.collection_name}")
         self.vector_store = QdrantVectorStore(
             client=self.client,
             collection_name=self.collection_name
@@ -303,16 +311,26 @@ class OptimizedRAGEngine:
 
         documents: List[Document] = []
         for path in files:
-            if path.lower().endswith(".csv"):
-                documents.extend(self._load_csv_file(path))
-            else:
-                documents.extend(self._load_text_file(path))
+            ext = os.path.splitext(path)[1].lower()
+            try:
+                if ext == ".csv":
+                    documents.extend(self._load_csv_file(path))
+                elif ext in (".txt", ".md"):
+                    documents.extend(self._load_text_file(path))
+                else:
+                    text_by_part = self._extract_office_file(path, ext)
+                    documents.extend(self._make_text_documents(path, text_by_part))
+            except Exception as e:
+                logger.warning(f"  Skipping {os.path.basename(path)}: {type(e).__name__}: {e}")
 
         logger.info(f"  Loaded {len(documents)} documents from {len(files)} file(s)")
         return documents
 
     def _discover_source_files(self) -> List[str]:
-        """Return all indexable files (.csv, .txt, .md) under data_path.
+        """Return all indexable files under data_path.
+
+        Supported: .csv, .txt, .md, .docx, .pptx, .xlsx. Other files
+        (e.g. images) are logged and skipped.
 
         data_path may be a single file or a directory (scanned recursively).
         README and hidden files are skipped.
@@ -322,7 +340,7 @@ class OptimizedRAGEngine:
         if os.path.isfile(self.data_path):
             return [self.data_path]
 
-        exts = (".csv", ".txt", ".md")
+        exts = SUPPORTED_EXTENSIONS
         files = []
         for root, dirs, names in os.walk(self.data_path):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
@@ -331,9 +349,71 @@ class OptimizedRAGEngine:
                     continue
                 if name.lower().endswith(exts):
                     files.append(os.path.join(root, name))
+                else:
+                    logger.info(f"  Skipping unsupported file type: {name}")
         if not files:
-            raise FileNotFoundError(f"No .csv/.txt/.md files found in: {self.data_path}")
+            raise FileNotFoundError(f"No supported files {SUPPORTED_EXTENSIONS} found in: {self.data_path}")
         return files
+
+    def _extract_office_file(self, path: str, ext: str) -> List[tuple]:
+        """Extract text from .docx/.pptx/.xlsx as [(part_label, text), ...]."""
+        parts: List[tuple] = []
+        if ext == ".docx":
+            import docx
+            d = docx.Document(path)
+            lines = [p.text for p in d.paragraphs if p.text.strip()]
+            for table in d.tables:
+                for row in table.rows:
+                    cells = [c.text.strip() for c in row.cells]
+                    if any(cells):
+                        lines.append(" | ".join(cells))
+            parts.append(("", "\n".join(lines)))
+        elif ext == ".pptx":
+            from pptx import Presentation
+            prs = Presentation(path)
+            for i, slide in enumerate(prs.slides, 1):
+                lines = []
+                for shape in slide.shapes:
+                    if shape.has_text_frame and shape.text_frame.text.strip():
+                        lines.append(shape.text_frame.text.strip())
+                    if getattr(shape, "has_table", False) and shape.has_table:
+                        for row in shape.table.rows:
+                            lines.append(" | ".join(c.text.strip() for c in row.cells))
+                if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
+                    lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
+                parts.append((f"slide {i}", "\n".join(lines)))
+        elif ext == ".xlsx":
+            sheets = pd.read_excel(path, sheet_name=None, header=None)
+            for name, sdf in sheets.items():
+                lines = []
+                for _, row in sdf.iterrows():
+                    cells = [str(v).strip() for v in row if pd.notna(v) and str(v).strip()]
+                    if cells:
+                        lines.append(" | ".join(cells))
+                parts.append((f"sheet {name}", "\n".join(lines)))
+        return parts
+
+    def _make_text_documents(self, path: str, parts: List[tuple]) -> List[Document]:
+        """Wrap extracted (label, text) parts of one file into Documents."""
+        source = os.path.basename(path)
+        stem = os.path.splitext(source)[0]
+        docs = []
+        for i, (label, text) in enumerate(parts):
+            text = text.strip()
+            if not text:
+                continue
+            title = f"{stem} ({label})" if label else stem
+            docs.append(Document(
+                text=f"Title: {title}\n\n{text}",
+                metadata={
+                    "doc_id": f"{stem}:{i}", "title": title, "system": "Unknown",
+                    "category": "General", "severity": "Medium", "owner": "Unassigned",
+                    "version": "1.0", "last_updated": "", "error_code": "",
+                    "priority": "Medium", "tags": "", "source_file": source,
+                },
+                id_=f"doc_{stem}_{i}",
+            ))
+        return docs
 
     def _load_text_file(self, path: str) -> List[Document]:
         """Load a plain text/markdown file as a single document."""
