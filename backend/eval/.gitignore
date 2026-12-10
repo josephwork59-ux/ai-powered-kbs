@@ -1,0 +1,5 @@
+# Built from private source documents: keep out of git.
+questions.json
+results.json
+results_before.json
+results_*.json
