@@ -68,7 +68,7 @@ The optimized engine now returns:
 │  ┌──────────────────────────────────────────────────────┐    │
 │  │        Optimized Engine (rag_engine_optimized.py)     │    │
 │  │  • Hybrid retrieval (BM25 + Vector)                   │    │
-│  │  • 768-char chunks, granite-embedding:278m            │    │
+│  │  • 384-token chunks, granite-embedding:278m            │    │
 │  │  • Cross-encoder reranking                            │    │
 │  │  • Rich metadata (severity, owner, version)           │    │
 │  └──────────────────────────────────────────────────────┘    │
@@ -181,8 +181,8 @@ Legacy SSO migration steps
 
 | Parameter | Value |
 |-----------|-------|
-| Chunk Size | 768 |
-| Chunk Overlap | 80 |
+| Chunk Size | 384 |
+| Chunk Overlap | 48 |
 | Embedding | granite-embedding:278m |
 | Top-K | 8 |
 | Hybrid Retrieval | BM25 + Vector |

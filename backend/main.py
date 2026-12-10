@@ -79,8 +79,8 @@ async def lifespan(app: FastAPI):
             llm_model=OLLAMA_LLM_MODEL,
             vision_model=OLLAMA_VISION_MODEL,
             # Chunking
-            chunk_size=768,
-            chunk_overlap=80,
+            chunk_size=384,
+            chunk_overlap=48,
             embedding_model=OLLAMA_EMBED_MODEL,
             similarity_top_k=15,
             # Production features

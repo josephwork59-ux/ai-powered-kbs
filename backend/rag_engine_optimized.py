@@ -117,8 +117,8 @@ class OptimizedRAGEngine:
         # -------------------------------------------------
         # Clip 2 Parameters (inherited from optimized config)
         # -------------------------------------------------
-        chunk_size: int = 768,           # Larger chunks = more context
-        chunk_overlap: int = 80,          # More overlap = better continuity
+        chunk_size: int = 384,           # Fits the 512-token limit of embedder and reranker
+        chunk_overlap: int = 48,          # More overlap = better continuity
         embedding_model: str = "granite-embedding:278m",  # Higher quality embeddings
         similarity_top_k: int = 8,        # More diverse retrieval
         # -------------------------------------------------
@@ -835,6 +835,14 @@ class OptimizedRAGEngine:
             show_progress=True
         )
     
+    @staticmethod
+    def _tokenize(text: str) -> List[str]:
+        """Split text into lowercase words for BM25, ignoring punctuation.
+
+        Used for documents and queries alike, so "(ERR-1302)" matches "ERR-1302?".
+        """
+        return re.findall(r"\w+", text.lower())
+
     def _build_bm25_index(self):
         """
         Build BM25 index for keyword-based retrieval.
@@ -868,14 +876,7 @@ class OptimizedRAGEngine:
         - Semantic understanding from vectors
         - Exact matching from BM25
         """
-        # Tokenize all node texts for BM25
-        # Simple whitespace tokenization is sufficient for BM25
-        tokenized_corpus = []
-        for node in self.nodes:
-            # Get text content and tokenize
-            text = node.get_content().lower()
-            tokens = text.split()
-            tokenized_corpus.append(tokens)
+        tokenized_corpus = [self._tokenize(node.get_content()) for node in self.nodes]
         
         # Build the BM25 index
         self.bm25_index = BM25Okapi(tokenized_corpus)
@@ -891,7 +892,7 @@ class OptimizedRAGEngine:
             return []
         
         # Tokenize query
-        query_tokens = query.lower().split()
+        query_tokens = self._tokenize(query)
         
         # Get BM25 scores for all documents
         scores = self.bm25_index.get_scores(query_tokens)
