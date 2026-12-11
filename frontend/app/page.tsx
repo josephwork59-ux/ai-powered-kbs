@@ -30,7 +30,7 @@ interface QueryResult {
   sources: Source[];
   chunks_retrieved?: number;
   unique_documents?: number;
-  metrics?: Record<string, number | boolean | undefined>;
+  metrics?: Record<string, number | boolean | string | undefined>;
 }
 
 const EXAMPLE_QUERIES = [

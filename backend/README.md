@@ -4,7 +4,7 @@
 
 - Python 3.9 or higher
 - pip (Python package manager)
-- Ollama running locally (`ollama pull granite4:tiny-h` and `ollama pull granite-embedding:278m`)
+- Ollama running locally (`ollama pull qwen3:14b`, `ollama pull granite-embedding:278m` and `ollama pull granite3-guardian:2b`)
 
 ## Installation Steps
 

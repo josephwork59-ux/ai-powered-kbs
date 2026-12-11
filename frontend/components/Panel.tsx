@@ -38,6 +38,9 @@ interface Metrics {
   hybrid_unique_from_bm25?: number;
   rerank_applied?: boolean;
   hybrid_enabled?: boolean;
+  grounded?: boolean;
+  relevance_score?: number;
+  confidence?: 'high' | 'medium' | 'low' | 'unchecked';
 }
 
 interface PanelProps {
@@ -197,6 +200,23 @@ export default function Panel({
         <h4 className="text-xs font-semibold text-slate-400 mb-3 uppercase tracking-wide">
           Answer
         </h4>
+        {metrics?.confidence && metrics.confidence !== 'unchecked' && (
+          <p
+            className={`mb-3 inline-block rounded-full border px-2 py-1 text-xs font-medium ${
+              metrics.confidence === 'high'
+                ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                : metrics.confidence === 'medium'
+                ? 'bg-amber-50 text-amber-700 border-amber-200'
+                : 'bg-red-50 text-red-700 border-red-200'
+            }`}
+          >
+            {metrics.confidence === 'low'
+              ? 'Low confidence: check the sources, the answer may not be supported by them'
+              : metrics.confidence === 'high'
+              ? 'Passed the source check (still verify important figures)'
+              : 'Passed the source check, but the sources are a weak match'}
+          </p>
+        )}
         <div className="text-slate-700 leading-relaxed whitespace-pre-wrap">
           {answer}
         </div>

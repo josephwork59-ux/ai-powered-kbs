@@ -64,7 +64,7 @@ async def main():
         qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
         collection_name=COLLECTION,
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        llm_model=os.getenv("OLLAMA_LLM_MODEL", "granite4:tiny-h"),
+        llm_model=os.getenv("OLLAMA_LLM_MODEL", "qwen3:14b"),
         vision_model=os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b"),
         embedding_model=os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m"),
         chunk_size=int(os.getenv("CHUNK_SIZE", "384")),
@@ -74,6 +74,7 @@ async def main():
         enable_reranking=True,
         bm25_top_k=10,
         rerank_top_n=10,
+        rerank_model=os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3"),
     )
     try:
         await engine.initialize()

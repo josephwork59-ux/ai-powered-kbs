@@ -43,8 +43,12 @@ SOURCE_DATA_DIR = os.path.expanduser(os.getenv("SOURCE_DATA_DIR", "~/source-data
 # Vision model used to describe images (charts, exhibits, photos) for indexing.
 # Set OLLAMA_VISION_MODEL="" to disable image indexing.
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
-OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "granite4:tiny-h")
+OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "qwen3:14b")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
+# Cross-encoder (Hugging Face) that orders the retrieved chunks.
+RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
+# Model that checks each answer against its sources. Set to "" to skip the check.
+OLLAMA_CHECK_MODEL = os.getenv("OLLAMA_CHECK_MODEL", "granite3-guardian:2b")
 
 # -------------------------------------------------
 # Global Engine References
@@ -88,6 +92,8 @@ async def lifespan(app: FastAPI):
             enable_reranking=True,
             bm25_top_k=10,
             rerank_top_n=10,
+            rerank_model=RERANK_MODEL,
+            check_model=OLLAMA_CHECK_MODEL,
         )
         await rag_engine_optimized.initialize()
         logger.info("[OPTIMIZED] ✓ Optimized engine ready (production features)")
