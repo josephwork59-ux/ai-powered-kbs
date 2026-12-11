@@ -41,6 +41,7 @@ import asyncio
 import hashlib
 import time
 import logging
+import math
 from typing import List, Dict, Any, Optional
 from datetime import datetime
 import pandas as pd
@@ -72,6 +73,7 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 # - Queries with specific technical terminology
 # - Cases where semantic similarity misses the mark
 from rank_bm25 import BM25Okapi
+from row_filter import filter_rows
 
 # -------------------------------------------------
 # Clip 3: Local Reranking (No External API Required)
@@ -113,7 +115,7 @@ class OptimizedRAGEngine:
         collection_name: str,
         ollama_base_url: str = "http://localhost:11434",
         vision_model: Optional[str] = None,   # e.g. "qwen2.5vl:7b"; None/"" disables image indexing
-        llm_model: str = "granite4:tiny-h",
+        llm_model: str = "qwen3:14b",
         # -------------------------------------------------
         # Clip 2 Parameters (inherited from optimized config)
         # -------------------------------------------------
@@ -128,6 +130,8 @@ class OptimizedRAGEngine:
         enable_reranking: bool = True,    # Cross-encoder reranking
         bm25_top_k: int = 5,              # How many BM25 results to merge
         rerank_top_n: int = 5,            # Final results after reranking
+        rerank_model: str = "BAAI/bge-reranker-v2-m3",
+        check_model: Optional[str] = None,   # e.g. "granite3-guardian:2b"; None/"" skips the answer check
     ):
         """
         Initialize the optimized RAG engine with production features.
@@ -165,6 +169,8 @@ class OptimizedRAGEngine:
         self.enable_reranking = enable_reranking
         self.bm25_top_k = bm25_top_k
         self.rerank_top_n = rerank_top_n
+        self.rerank_model = rerank_model
+        self.check_model = check_model or None
         
         # -------------------------------------------------
         # Initialize LlamaIndex Components
@@ -174,7 +180,9 @@ class OptimizedRAGEngine:
         self.llm = Ollama(
             model=llm_model,
             base_url=ollama_base_url,
-            request_timeout=300.0,
+            request_timeout=1800.0,
+            # qwen3 would otherwise spend minutes "thinking" before answering
+            thinking=False if llm_model.startswith("qwen3") else None,
             temperature=0.1,  # Low temperature for factual responses
             # Room for ~10 retrieved chunks plus a long answer. Ollama's
             # default context (a few thousand tokens) would silently truncate
@@ -193,7 +201,10 @@ class OptimizedRAGEngine:
         # Node parser for chunking documents
         self.node_parser = SentenceSplitter(
             chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap
+            chunk_overlap=chunk_overlap,
+            # Split on lines first, so a table row (such as a long vendor
+            # list) stays in one chunk instead of being cut mid-sentence.
+            paragraph_separator="\n",
         )
         
         # -------------------------------------------------
@@ -208,10 +219,10 @@ class OptimizedRAGEngine:
         # In production, you might use Cohere Rerank for speed.
         if self.enable_reranking:
             self.reranker = SentenceTransformerRerank(
-                model="cross-encoder/ms-marco-MiniLM-L-6-v2",
+                model=self.rerank_model,
                 top_n=self.rerank_top_n
             )
-            logger.info("✓ Reranker initialized (cross-encoder/ms-marco-MiniLM-L-6-v2)")
+            logger.info(f"✓ Reranker initialized ({self.rerank_model})")
         else:
             self.reranker = None
         
@@ -1044,6 +1055,9 @@ class OptimizedRAGEngine:
         else:
             metrics["rerank_applied"] = False
         
+        # For lookups in price tables, hand the LLM only rows that fit the question
+        final_results = filter_rows(question, final_results, self.nodes)
+
         # -------------------------------------------------
         # Step 5: Generate Answer with LLM
         # -------------------------------------------------
@@ -1073,6 +1087,7 @@ class OptimizedRAGEngine:
 Write a thorough, detailed answer:
 - For broad questions (for example "list the features"), cover every relevant point found in the excerpts; do not stop at a one-line summary.
 - If the question asks for one specific fact (a price, fee, term, speed, name or number), answer with only the entry that matches every detail in the question (same product, location, term and so on). Ignore excerpts about other products, locations or currencies, and do not list their values.
+- Give every value and every item that applies: for fees, both the monthly rate and the one-time fee; for lists, all entries.
 - Quote units and currencies exactly as written in the excerpt (for example SGD or HKD); never substitute "$".
 - Organize the answer with short plain-text headings (a line ending in a colon) and "-" bullet points, as fits the question. Do not use Markdown symbols such as ** or #.
 - Include specific details such as names, numbers, locations, options and conditions when the excerpts give them.
@@ -1096,6 +1111,20 @@ Detailed answer:"""
         
         llm_time = time.time() - llm_start
         metrics["llm_generation_ms"] = round(llm_time * 1000, 2)
+        
+        # -------------------------------------------------
+        # Step 5b: Check the answer and rate confidence
+        # -------------------------------------------------
+        check_start = time.time()
+        grounded = self._check_grounded(context, answer)
+        if grounded is not None:
+            metrics["answer_check_ms"] = round((time.time() - check_start) * 1000, 2)
+            metrics["grounded"] = grounded
+        relevance = self._relevance(final_results)
+        if relevance is not None:
+            metrics["relevance_score"] = round(relevance, 3)
+        metrics["confidence"] = self._confidence(grounded, relevance)
+        logger.info(f"  [Check] grounded={grounded} relevance={relevance} -> confidence {metrics['confidence']}")
         
         # -------------------------------------------------
         # Step 6: Format Sources with Rich Metadata
@@ -1167,6 +1196,53 @@ Detailed answer:"""
             "unique_documents": len(sources),
         }
     
+    def _check_grounded(self, context: str, answer: str) -> Optional[bool]:
+        """
+        Ask a second model whether the answer is supported by the excerpts.
+        Returns None when the check is disabled or fails.
+        """
+        if not self.check_model:
+            return None
+        try:
+            import ollama
+            client = ollama.Client(host=self.ollama_base_url, timeout=600)
+            resp = client.chat(
+                model=self.check_model,
+                # Granite Guardian's protocol: the system message names the risk,
+                # and "Yes" means the answer is NOT grounded in the context.
+                messages=[
+                    {"role": "system", "content": "groundedness"},
+                    {"role": "context", "content": context},
+                    {"role": "assistant", "content": answer},
+                ],
+                options={"num_ctx": 8192, "num_predict": 5, "temperature": 0},
+                keep_alive="60m",
+            )
+            verdict = resp["message"]["content"].strip().lower()
+        except Exception as e:
+            logger.warning(f"  Answer check skipped: {type(e).__name__}: {e}")
+            return None
+        if verdict.startswith("yes"):
+            return False
+        return True if verdict.startswith("no") else None
+
+    def _relevance(self, results: List[NodeWithScore]) -> Optional[float]:
+        """The reranker's score for the best chunk, on a 0-1 scale."""
+        if not (self.enable_reranking and results) or results[0].score is None:
+            return None
+        score = float(results[0].score)
+        if "ms-marco" in self.rerank_model:      # these return raw logits
+            score = 1 / (1 + math.exp(-score))
+        return score
+
+    @staticmethod
+    def _confidence(grounded: Optional[bool], relevance: Optional[float]) -> str:
+        if grounded is False:
+            return "low"
+        if grounded is None or relevance is None:
+            return "unchecked"
+        return "high" if relevance >= 0.5 else "medium"
+
     async def get_stats(self) -> Dict[str, Any]:
         """
         Get engine statistics and configuration.
@@ -1186,6 +1262,8 @@ Detailed answer:"""
             "reranking_enabled": self.enable_reranking,
             "bm25_top_k": self.bm25_top_k,
             "rerank_top_n": self.rerank_top_n,
+            "rerank_model": self.rerank_model,
+            "check_model": self.check_model,
             "images": dict(self.image_stats, vision_model=self.vision_model),
             "last_query_metrics": self.last_query_metrics,
         }

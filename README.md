@@ -108,7 +108,7 @@ ai-powered-kbs/
 - Python 3.10+
 - Node.js 18+
 - Docker (for Qdrant)
-- Ollama running locally (`ollama pull granite4:tiny-h` and `ollama pull granite-embedding:278m`)
+- Ollama running locally (`ollama pull qwen3:14b`, `ollama pull granite-embedding:278m` and `ollama pull granite3-guardian:2b`)
 
 ### 1. Start Qdrant
 ```bash
@@ -186,7 +186,8 @@ Legacy SSO migration steps
 | Embedding | granite-embedding:278m |
 | Top-K | 8 |
 | Hybrid Retrieval | BM25 + Vector |
-| Reranking | cross-encoder |
+| Reranking | BAAI/bge-reranker-v2-m3 (`RERANK_MODEL`; about 2.3 GB, downloaded on first start) |
+| Answer check | granite3-guardian:2b (`OLLAMA_CHECK_MODEL`; empty disables) |
 | Rich Metadata | severity, owner, version |
 
 ---
