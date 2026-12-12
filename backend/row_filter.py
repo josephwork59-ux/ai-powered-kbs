@@ -39,9 +39,16 @@ def _mentions(question: str, phrase: str) -> bool:
     return re.search(rf"(?<!\w){re.escape(phrase.lower())}(?!\w)", question.lower()) is not None
 
 
+def _sites(value: str) -> List[str]:
+    """Names a location cell can go by: "Mega-I or Equinix HK1, Hong Kong" is two sites."""
+    return re.split(r"\s+or\s+", value.split(",")[0].strip())
+
+
 def _wanted(question: str, rows: List[Dict[str, str]]) -> Dict[str, Set[str]]:
     """Which values of each field the question names, judged against the table."""
     wanted = {}
+    # Words that name sites ("Equinix") are not providers, even if a provider column repeats them
+    site_words = {w.lower() for r in rows if "location" in r for w in re.findall(r"\w+", r["location"])}
     for key in ("product", "provider", "location"):
         values = {r[key] for r in rows if key in r}
         if key == "product":
@@ -49,9 +56,9 @@ def _wanted(question: str, rows: List[Dict[str, str]]) -> Dict[str, Set[str]]:
         elif key == "provider":
             hits = {v for v in values
                     if any(_mentions(question, w) for w in re.findall(r"\w+", v.split("(")[0])
-                           if w.lower() not in _GENERIC)}
+                           if w.lower() not in _GENERIC | site_words)}
         else:  # a named site wins over a city that several sites share
-            hits = {v for v in values if _mentions(question, v.split(",")[0])} or \
+            hits = {v for v in values if any(_mentions(question, alt) for alt in _sites(v))} or \
                    {v for v in values if _mentions(question, v.split(",")[-1].strip())}
         if hits:
             wanted[key] = hits
@@ -61,9 +68,12 @@ def _wanted(question: str, rows: List[Dict[str, str]]) -> Dict[str, Set[str]]:
     return wanted
 
 
-def _matches(fields: Dict[str, str], key: str, values: Set[str]) -> bool:
+def _matches(fields: Dict[str, str], key: str, values: Set[str], strict: bool = True) -> bool:
     if key == "speed":
-        return bool(_speeds(fields[key]) & values)
+        have = _speeds(fields[key])
+        # A value that is no speed (a price in a shifted column) can't contradict a retrieved
+        # row, but it is no proof of a match either, so it never qualifies a row as exact.
+        return bool(have & values) or (not strict and not have)
     if key == "product":
         return fields[key].split()[0] in {v.split()[0] for v in values}
     return fields[key] in values
@@ -82,7 +92,7 @@ def filter_rows(question: str, results: list, nodes: list) -> list:
         return results
 
     kept = [r for r in results
-            if all(_matches(_fields(r.node.get_content()), k, v)
+            if all(_matches(_fields(r.node.get_content()), k, v, strict=False)
                    for k, v in wanted.items() if k in _fields(r.node.get_content()))]
     present = {r.node.node_id for r in kept}
     added = [NodeWithScore(node=n, score=1.0) for n in exact if n.node_id not in present]
