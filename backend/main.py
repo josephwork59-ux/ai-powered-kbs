@@ -48,7 +48,9 @@ OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 # Cross-encoder (Hugging Face) that orders the retrieved chunks.
 RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")
 # Model that checks each answer against its sources. Set to "" to skip the check.
-OLLAMA_CHECK_MODEL = os.getenv("OLLAMA_CHECK_MODEL", "granite3-guardian:2b")
+OLLAMA_CHECK_MODEL = os.getenv("OLLAMA_CHECK_MODEL", "kev:4b-q4_K_M")
+# kev:4b rates nearly every answer above 0.5; 0.92 separated good from bad in the eval.
+OLLAMA_CHECK_THRESHOLD = float(os.getenv("OLLAMA_CHECK_THRESHOLD", "0.92"))
 
 # -------------------------------------------------
 # Global Engine References
@@ -94,6 +96,7 @@ async def lifespan(app: FastAPI):
             rerank_top_n=10,
             rerank_model=RERANK_MODEL,
             check_model=OLLAMA_CHECK_MODEL,
+            check_threshold=OLLAMA_CHECK_THRESHOLD,
         )
         await rag_engine_optimized.initialize()
         logger.info("[OPTIMIZED] ✓ Optimized engine ready (production features)")

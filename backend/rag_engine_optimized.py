@@ -75,6 +75,16 @@ from llama_index.vector_stores.qdrant import QdrantVectorStore
 from rank_bm25 import BM25Okapi
 from row_filter import filter_rows
 
+# The statement the answer check asks a decision model to rate (Ollama /v1/systemone).
+GROUNDED_DECISION = {
+    "type": "noul",
+    "instructions": "Every claim and value in the answer is supported by the excerpts.",
+    "criteria": {
+        "true": "The excerpts state everything the answer says, for the item the question asks about.",
+        "false": "The answer states a value, name or claim that the excerpts do not support.",
+    },
+}
+
 # -------------------------------------------------
 # Clip 3: Local Reranking (No External API Required)
 # -------------------------------------------------
@@ -131,7 +141,8 @@ class OptimizedRAGEngine:
         bm25_top_k: int = 5,              # How many BM25 results to merge
         rerank_top_n: int = 5,            # Final results after reranking
         rerank_model: str = "BAAI/bge-reranker-v2-m3",
-        check_model: Optional[str] = None,   # e.g. "granite3-guardian:2b"; None/"" skips the answer check
+        check_model: Optional[str] = None,   # e.g. "kev:4b-q4_K_M"; None/"" skips the answer check
+        check_threshold: float = 0.92,       # grounded-probability cut-off (decision models only)
     ):
         """
         Initialize the optimized RAG engine with production features.
@@ -171,6 +182,7 @@ class OptimizedRAGEngine:
         self.rerank_top_n = rerank_top_n
         self.rerank_model = rerank_model
         self.check_model = check_model or None
+        self.check_threshold = check_threshold
         
         # -------------------------------------------------
         # Initialize LlamaIndex Components
@@ -1116,10 +1128,12 @@ Detailed answer:"""
         # Step 5b: Check the answer and rate confidence
         # -------------------------------------------------
         check_start = time.time()
-        grounded = self._check_grounded(context, answer)
+        grounded, grounded_p = self._check_grounded(question, context, answer)
         if grounded is not None:
             metrics["answer_check_ms"] = round((time.time() - check_start) * 1000, 2)
             metrics["grounded"] = grounded
+        if grounded_p is not None:
+            metrics["grounded_probability"] = round(grounded_p, 3)
         relevance = self._relevance(final_results)
         if relevance is not None:
             metrics["relevance_score"] = round(relevance, 3)
@@ -1196,32 +1210,54 @@ Detailed answer:"""
             "unique_documents": len(sources),
         }
     
-    def _check_grounded(self, context: str, answer: str) -> Optional[bool]:
+    def _check_grounded(self, question: str, context: str, answer: str):
         """
         Ask a second model whether the answer is supported by the excerpts.
-        Returns None when the check is disabled or fails.
+        Returns (grounded, probability); grounded is None when the check is
+        disabled or fails, probability is None when the model gives none.
         """
         if not self.check_model:
-            return None
+            return None, None
         try:
-            import ollama
-            client = ollama.Client(host=self.ollama_base_url, timeout=600)
-            resp = client.chat(
-                model=self.check_model,
-                # Granite Guardian's protocol: the system message names the risk,
-                # and "Yes" means the answer is NOT grounded in the context.
-                messages=[
-                    {"role": "system", "content": "groundedness"},
-                    {"role": "context", "content": context},
-                    {"role": "assistant", "content": answer},
-                ],
-                options={"num_ctx": 8192, "num_predict": 5, "temperature": 0},
-                keep_alive="60m",
-            )
-            verdict = resp["message"]["content"].strip().lower()
+            if "guardian" in self.check_model:
+                return self._check_guardian(context, answer), None
+            p = self._check_decision(question, context, answer)
         except Exception as e:
             logger.warning(f"  Answer check skipped: {type(e).__name__}: {e}")
-            return None
+            return None, None
+        return p >= self.check_threshold, p
+
+    def _check_decision(self, question: str, context: str, answer: str) -> float:
+        """Probability that the answer is grounded, from Ollama's decision API."""
+        import urllib.request
+        body = {
+            "model": self.check_model,
+            "state": {"excerpts": context, "question": question, "answer": answer},
+            "questions": {"q": GROUNDED_DECISION},
+            "keep_alive": "60m",
+        }
+        request = urllib.request.Request(
+            self.ollama_base_url.rstrip("/") + "/v1/systemone",
+            json.dumps(body).encode(), {"Content-Type": "application/json"})
+        with urllib.request.urlopen(request, timeout=600) as response:
+            return float(json.load(response)["answers"]["q"]["noul"])
+
+    def _check_guardian(self, context: str, answer: str) -> Optional[bool]:
+        import ollama
+        client = ollama.Client(host=self.ollama_base_url, timeout=600)
+        resp = client.chat(
+            model=self.check_model,
+            # Granite Guardian's protocol: the system message names the risk,
+            # and "Yes" means the answer is NOT grounded in the context.
+            messages=[
+                {"role": "system", "content": "groundedness"},
+                {"role": "context", "content": context},
+                {"role": "assistant", "content": answer},
+            ],
+            options={"num_ctx": 8192, "num_predict": 5, "temperature": 0},
+            keep_alive="60m",
+        )
+        verdict = resp["message"]["content"].strip().lower()
         if verdict.startswith("yes"):
             return False
         return True if verdict.startswith("no") else None
@@ -1264,6 +1300,7 @@ Detailed answer:"""
             "rerank_top_n": self.rerank_top_n,
             "rerank_model": self.rerank_model,
             "check_model": self.check_model,
+            "check_threshold": self.check_threshold,
             "images": dict(self.image_stats, vision_model=self.vision_model),
             "last_query_metrics": self.last_query_metrics,
         }
