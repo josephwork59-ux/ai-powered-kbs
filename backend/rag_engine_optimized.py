@@ -737,44 +737,76 @@ class OptimizedRAGEngine:
         row. We find the header row (the first wide row followed by another wide
         row) and write each data row as `Column: value | Column: value`.
         """
-        rows = [[self._cell_text(v) for v in r] for r in sdf.itertuples(index=False)]
-        rows = [r for r in rows if any(r)]
-        if not rows:
+        raw = [[self._cell_text(v) for v in r] for r in sdf.itertuples(index=False)]
+        if not any(any(r) for r in raw):
             return "", []
-        width = max(sum(1 for c in r if c) for r in rows)
-        need = max(2, int(width * 0.6))
 
-        def wide(r):
-            return sum(1 for c in r if c) >= need
+        # A sheet can stack several tables, each with its own header row, separated by
+        # blank rows (prices, then add-on fees, then services). Split on blank rows and
+        # find a header per block, so one table's rows never get another table's columns.
+        blocks, cur = [], []
+        for r in raw:
+            if any(r):
+                cur.append(r)
+            elif cur:
+                blocks.append(cur)
+                cur = []
+        if cur:
+            blocks.append(cur)
 
-        header_idx = next((i for i in range(min(len(rows) - 1, 15))
-                           if wide(rows[i]) and wide(rows[i + 1])), None)
-        if header_idx is None:                      # no table structure: plain rows
-            return "\n".join(" | ".join(c for c in r if c) for r in rows), []
+        def find_header(rows):
+            width = max(sum(1 for c in r if c) for r in rows)
+            need = max(2, int(width * 0.6))
+            wide = lambda r: sum(1 for c in r if c) >= need
+            return next((i for i in range(min(len(rows) - 1, 15))
+                         if wide(rows[i]) and wide(rows[i + 1])), None)
 
-        header = rows[header_idx]
-        preamble = " ".join(c for r in rows[:header_idx] for c in r if c)   # title / notes above the table
-        lines = []
-        prefix = f"[{name}] "
-        for r in rows[header_idx + 1:]:
-            cells = []
-            for h, v in zip(header, r):
-                if not v or re.search(r"screenshot", h, re.I):   # skip empty cells and screenshot file names
+        def looks_like_data(r):
+            # a header row is labels; a data row carries numbers (prices, speeds, counts)
+            return any(re.fullmatch(r"[$€£¥]?\s?-?[\d,]*\.?\d+\s?%?", c) for c in r if c)
+
+        prefix = f"[{name}]"
+        lines, caption, plain = [], [], []
+        header, title = None, ""
+        for rows in blocks:
+            if header and not caption and looks_like_data(rows[0]) and \
+                    sum(1 for c in rows[0] if c) >= max(2, int(sum(1 for c in header if c) * 0.6)):
+                # a blank spacer row inside one table: keep the previous header
+                header_idx = -1
+            else:
+                header_idx = find_header(rows)
+                if header_idx is None:
+                    text = " ".join(" | ".join(c for c in r if c) for r in rows)
+                    # a short title/caption above the next table, or trailing notes
+                    (caption if len(text) < 400 and len(blocks) > 1 else plain).append(text)
                     continue
-                # fractions in "saving"/"%" columns read better as percentages
-                if re.search(r"saving|%|percent|discount", h, re.I):
-                    try:
-                        f = float(v)
-                        if 0 < abs(f) < 1:
-                            v = f"{f * 100:.1f}%"
-                    except ValueError:
-                        pass
-                cells.append(f"{h}: {v}" if h else v)
-            if cells:
-                # one "Column: value" pair per line: far easier for a small LLM to read
-                # correctly than a single long "|"-separated line
-                lines.append(prefix.strip() + "\n" + "\n".join(cells))
-        return preamble, lines
+                header = rows[header_idx]
+                title = " ".join(caption + [c for r in rows[:header_idx] for c in r if c])
+                caption = []
+            for r in rows[header_idx + 1:]:
+                cells = []
+                for h, v in zip(header, r):
+                    if not v or re.search(r"screenshot", h, re.I):   # skip empty cells and screenshot file names
+                        continue
+                    # fractions in "saving"/"%" columns read better as percentages
+                    if re.search(r"saving|%|percent|discount", h, re.I):
+                        try:
+                            f = float(v)
+                            if 0 < abs(f) < 1:
+                                v = f"{f * 100:.1f}%"
+                        except ValueError:
+                            pass
+                    cells.append(f"{h}: {v}" if h else v)
+                if cells:
+                    # one "Column: value" pair per line: far easier for a small LLM to read
+                    # correctly than a single long "|"-separated line
+                    lines.append((f"{title}\n" if title else "") + prefix + "\n" + "\n".join(cells))
+        plain = caption + plain
+        if not lines:
+            return "\n".join(plain), []
+        if plain:
+            lines.append(prefix + "\n" + "\n".join(plain))
+        return "", lines
 
     def _extract_office_file(self, path: str, ext: str) -> List[tuple]:
         """Extract text from .docx/.pptx/.xlsx as [(part_label, text), ...]."""
