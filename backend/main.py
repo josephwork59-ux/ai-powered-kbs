@@ -13,11 +13,13 @@ Architecture:
 """
 
 import os
+import re
+import shutil
 import logging
 from typing import List, Optional, Dict, Any
 from contextlib import asynccontextmanager
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, ConfigDict
 from dotenv import load_dotenv
@@ -108,6 +110,9 @@ async def lifespan(app: FastAPI):
         logger.info("  • GET  /                    - Health check")
         logger.info("  • POST /api/query           - Query the knowledge base")
         logger.info("  • GET  /api/stats           - Engine statistics")
+        logger.info("  • GET  /api/files           - Folders and files in the knowledge base")
+        logger.info("  • POST /api/folders         - Create a subfolder")
+        logger.info("  • POST /api/import          - Import files (any format)")
         logger.info("="*70 + "\n")
         
     except Exception as e:
@@ -246,6 +251,135 @@ async def get_stats():
     if not rag_engine_optimized:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
     return await rag_engine_optimized.get_stats()
+
+
+# -------------------------------------------------
+# Import Files & Subfolders
+# -------------------------------------------------
+# Imported files are saved under SOURCE_DATA_DIR (so they are indexed again on
+# every restart) and added to the running indexes straight away.
+
+def _data_root() -> str:
+    if not os.path.isdir(SOURCE_DATA_DIR):
+        raise HTTPException(status_code=400, detail=f"SOURCE_DATA_DIR is not a folder: {SOURCE_DATA_DIR}")
+    return os.path.realpath(SOURCE_DATA_DIR)
+
+
+def _resolve_folder(rel: str) -> str:
+    """Absolute path of a folder given relative to the data root; refuses paths outside it."""
+    root = _data_root()
+    rel = (rel or "").strip().strip("/")
+    path = os.path.realpath(os.path.join(root, rel))
+    if path != root and not path.startswith(root + os.sep):
+        raise HTTPException(status_code=400, detail="Folder must be inside the knowledge base folder")
+    if not os.path.isdir(path):
+        raise HTTPException(status_code=404, detail=f"Folder not found: {rel or '/'}")
+    return path
+
+
+def _relpath(path: str) -> str:
+    rel = os.path.relpath(path, _data_root())
+    return "" if rel == "." else rel.replace(os.sep, "/")
+
+
+_BAD_NAME = re.compile(r'[\\/:*?"<>|\x00-\x1f]')
+
+
+def _clean_name(name: str) -> str:
+    """A single safe file or folder name, or "" if none can be made."""
+    name = _BAD_NAME.sub("_", os.path.basename((name or "").replace("\\", "/"))).strip().strip(".")
+    return name[:200]
+
+
+def _unique_path(folder: str, name: str) -> str:
+    """folder/name, or folder/"stem (2).ext" etc. if that name is taken."""
+    stem, ext = os.path.splitext(name)
+    path, n = os.path.join(folder, name), 2
+    while os.path.exists(path):
+        path, n = os.path.join(folder, f"{stem} ({n}){ext}"), n + 1
+    return path
+
+
+class FolderRequest(BaseModel):
+    parent: str = ""   # existing folder, relative to the knowledge base folder ("" = top level)
+    name: str
+
+
+@app.get("/api/files")
+async def list_files():
+    """All folders and files in the knowledge base folder (hidden ones left out)."""
+    root = _data_root()
+    folders, files = [""], []
+    for cur, dirs, names in os.walk(root):
+        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        folders.extend(_relpath(os.path.join(cur, d)) for d in dirs)
+        for name in sorted(names):
+            if name.startswith("."):
+                continue
+            full = os.path.join(cur, name)
+            files.append({"path": _relpath(full), "folder": _relpath(cur), "name": name,
+                          "size": os.path.getsize(full)})
+    return {"root": root, "folders": sorted(folders), "files": files}
+
+
+@app.post("/api/folders")
+async def create_folder(request: FolderRequest):
+    """Create a subfolder inside an existing folder of the knowledge base."""
+    parent = _resolve_folder(request.parent)
+    name = _clean_name(request.name)
+    if not name:
+        raise HTTPException(status_code=400, detail="Enter a folder name")
+    path = os.path.join(parent, name)
+    if os.path.exists(path):
+        raise HTTPException(status_code=409, detail=f"'{name}' already exists in this folder")
+    os.makedirs(path)
+    logger.info(f"[/api/folders] Created {_relpath(path)}")
+    return {"path": _relpath(path)}
+
+
+@app.post("/api/import")
+async def import_files(files: List[UploadFile] = File(...), folder: str = Form("")):
+    """Save uploaded files (any format) into a folder and index them.
+
+    Each file gets a status: "indexed" (searchable now), "queued" (an image the
+    vision model will describe in the background) or "stored" (saved, but its
+    format has no text that can be indexed).
+    """
+    if not rag_engine_optimized:
+        raise HTTPException(status_code=503, detail="RAG engine not initialized")
+    target = _resolve_folder(folder)
+
+    saved, results = [], []
+    for upload in files:
+        name = _clean_name(upload.filename or "")
+        if not name:
+            results.append({"name": upload.filename or "", "status": "error", "message": "Invalid file name"})
+            continue
+        path = _unique_path(target, name)
+        with open(path, "wb") as out:
+            shutil.copyfileobj(upload.file, out)
+        await upload.close()
+        saved.append(path)
+        results.append({"name": os.path.basename(path), "path": _relpath(path),
+                        "size": os.path.getsize(path), "status": "stored"})
+
+    indexed = await rag_engine_optimized.add_files(
+        [p for p in saved if not os.path.basename(p).lower().startswith("readme")])   # README files are never indexed
+    for r in results:
+        info = indexed.get(os.path.join(_data_root(), r.get("path", "")))
+        if not info:
+            continue
+        r["documents"] = info["documents"]
+        if info["error"]:
+            r["message"] = f"Saved, but could not be read: {info['error']}"
+        elif info["documents"]:
+            r["status"] = "indexed"
+        elif info["images_queued"]:
+            r["status"] = "queued"
+        else:
+            r["message"] = "Saved, but this format has no text to index"
+    logger.info(f"[/api/import] {len(saved)} file(s) into '{_relpath(target) or '/'}'")
+    return {"folder": _relpath(target), "files": results}
 
 
 # -------------------------------------------------

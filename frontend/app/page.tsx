@@ -11,6 +11,7 @@
 
 import { useState } from 'react';
 import Panel from '../components/Panel';
+import ImportFiles from '../components/ImportFiles';
 
 interface Source {
   title: string;
@@ -97,6 +98,8 @@ export default function HomePage() {
             Ask a question and get an answer grounded in the knowledge base (hybrid retrieval + reranking, local Ollama + Qdrant)
           </p>
         </div>
+
+        <ImportFiles />
 
         <div className="bg-white rounded-xl shadow-md border border-slate-200 p-6 mb-6">
           <h2 className="text-sm font-semibold text-slate-500 uppercase tracking-wide mb-4">
