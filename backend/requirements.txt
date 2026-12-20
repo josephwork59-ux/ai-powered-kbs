@@ -25,6 +25,13 @@ python-docx>=1.1.0
 python-pptx>=1.0.0
 openpyxl>=3.1.0
 
+# More import formats: PDF, RTF, legacy .xls, OpenDocument (.odt/.odp/.ods).
+# HTML uses lxml (installed with llama-index). Other text files need no parser.
+pypdf>=5.0
+striprtf>=0.0.26
+xlrd>=2.0.1
+odfpy>=1.4.1
+
 # -------------------------------------------------
 # LlamaIndex Core (RAG Orchestration)
 # -------------------------------------------------

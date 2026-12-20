@@ -97,7 +97,14 @@ from llama_index.core.postprocessor import SentenceTransformerRerank
 from qdrant_client import QdrantClient
 
 IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp")
-SUPPORTED_EXTENSIONS = (".csv", ".txt", ".md", ".docx", ".pptx", ".xlsx") + IMAGE_EXTENSIONS
+SPREADSHEET_EXTENSIONS = (".xlsx", ".xlsm", ".xls", ".ods")
+HTML_EXTENSIONS = (".html", ".htm", ".xhtml")
+# Formats with a dedicated parser. Any other file is still accepted: it is
+# indexed as plain text if it decodes as text, otherwise stored but not indexed.
+SUPPORTED_EXTENSIONS = (
+    (".csv", ".tsv", ".txt", ".md", ".docx", ".pptx", ".pdf", ".rtf", ".odt", ".odp")
+    + SPREADSHEET_EXTENSIONS + HTML_EXTENSIONS + IMAGE_EXTENSIONS
+)
 
 logger = logging.getLogger(__name__)
 
@@ -167,6 +174,7 @@ class OptimizedRAGEngine:
         self._image_task = None
         self._seen_image_shas: set = set()
         self._cached_image_docs: List[Document] = []   # image docs from cache, found while parsing office files
+        self._import_lock = asyncio.Lock()             # one import at a time
         self.llm_model = llm_model
         
         # Chunk settings (Clip 2)
@@ -367,18 +375,8 @@ class OptimizedRAGEngine:
 
         documents: List[Document] = []
         for path in files:
-            ext = os.path.splitext(path)[1].lower()
             try:
-                if ext == ".csv":
-                    documents.extend(self._load_csv_file(path))
-                elif ext in (".txt", ".md"):
-                    documents.extend(self._load_text_file(path))
-                elif ext in IMAGE_EXTENSIONS:
-                    with open(path, "rb") as f:
-                        documents.extend(self._collect_image(os.path.basename(path), "", f.read()))
-                else:
-                    text_by_part = self._extract_office_file(path, ext)
-                    documents.extend(self._make_text_documents(path, text_by_part))
+                documents.extend(self._load_file(path))
             except Exception as e:
                 logger.warning(f"  Skipping {os.path.basename(path)}: {type(e).__name__}: {e}")
 
@@ -392,33 +390,135 @@ class OptimizedRAGEngine:
         return documents
 
     def _discover_source_files(self) -> List[str]:
-        """Return all indexable files under data_path.
-
-        Supported: .csv, .txt, .md, .docx, .pptx, .xlsx. Other files
-        (e.g. images) are logged and skipped.
+        """Return all files under data_path (any format; _load_file decides what is indexable).
 
         data_path may be a single file or a directory (scanned recursively).
-        README and hidden files are skipped.
+        A missing directory is created. README and hidden files are skipped.
+        An empty folder is allowed: files can be imported later.
         """
         if not os.path.exists(self.data_path):
-            raise FileNotFoundError(f"Data path not found: {self.data_path}")
+            os.makedirs(self.data_path, exist_ok=True)
+            logger.info(f"  Created empty data folder: {self.data_path}")
         if os.path.isfile(self.data_path):
             return [self.data_path]
 
-        exts = SUPPORTED_EXTENSIONS
         files = []
         for root, dirs, names in os.walk(self.data_path):
             dirs[:] = sorted(d for d in dirs if not d.startswith("."))
             for name in sorted(names):
                 if name.startswith(".") or name.lower().startswith("readme"):
                     continue
-                if name.lower().endswith(exts):
-                    files.append(os.path.join(root, name))
-                else:
-                    logger.info(f"  Skipping unsupported file type: {name}")
+                files.append(os.path.join(root, name))
         if not files:
-            raise FileNotFoundError(f"No supported files {SUPPORTED_EXTENSIONS} found in: {self.data_path}")
+            logger.warning(f"  No files found in {self.data_path}: import some to start answering questions")
         return files
+
+    # ------------------------------------------------------------------
+    # Per-file loading (any format)
+    # ------------------------------------------------------------------
+    def _load_file(self, path: str) -> List[Document]:
+        """Load one file into Documents, choosing a parser by extension.
+
+        Files with no dedicated parser are read as plain text when they decode
+        as text (logs, JSON, XML, YAML, code, ...). Binary files of unknown
+        format return [] (they stay in the folder but are not indexed).
+        """
+        ext = os.path.splitext(path)[1].lower()
+        if ext == ".csv":
+            return self._load_csv_file(path)
+        if ext == ".tsv":
+            return self._load_csv_file(path, sep="\t")
+        if ext in IMAGE_EXTENSIONS:
+            with open(path, "rb") as f:
+                return self._collect_image(os.path.basename(path), "", f.read())
+        if ext in (".docx", ".pptx") + SPREADSHEET_EXTENSIONS:
+            return self._make_text_documents(path, self._extract_office_file(path, ext))
+        if ext == ".pdf":
+            return self._make_text_documents(path, self._extract_pdf(path))
+        if ext in HTML_EXTENSIONS:
+            return self._make_text_documents(path, [("", self._extract_html(path))])
+        if ext == ".rtf":
+            from striprtf.striprtf import rtf_to_text
+            return self._make_text_documents(path, [("", rtf_to_text(self._read_text(path) or ""))])
+        if ext in (".odt", ".odp"):
+            return self._make_text_documents(path, [("", self._extract_odf(path))])
+        text = self._read_text(path)
+        if text is None:
+            logger.info(f"  Stored but not indexed (unreadable binary format): {os.path.basename(path)}")
+            return []
+        return self._text_document(path, text)
+
+    @staticmethod
+    def _read_text(path: str) -> Optional[str]:
+        """Return the file's text, or None if it looks binary."""
+        with open(path, "rb") as f:
+            data = f.read()
+        if b"\x00" in data[:8192]:
+            return None
+        for enc in ("utf-8-sig", "cp1252"):
+            try:
+                return data.decode(enc)
+            except UnicodeDecodeError:
+                continue
+        return None
+
+    @staticmethod
+    def _extract_pdf(path: str) -> List[tuple]:
+        """One part per PDF page that has text (scanned pages without a text layer are empty)."""
+        from pypdf import PdfReader
+        reader = PdfReader(path)
+        return [(f"page {i}", page.extract_text() or "") for i, page in enumerate(reader.pages, 1)]
+
+    @staticmethod
+    def _extract_html(path: str) -> str:
+        import lxml.html
+        tree = lxml.html.parse(path)
+        for bad in tree.xpath("//script|//style|//noscript"):
+            bad.drop_tree()
+        # Keep block elements apart, so "<h1>A</h1><p>B</p>" reads "A\nB", not "AB".
+        for el in tree.xpath("//p|//div|//br|//li|//tr|//h1|//h2|//h3|//h4|//h5|//h6|//section|//article"):
+            el.tail = "\n" + (el.tail or "")
+        text = tree.getroot().text_content() if tree.getroot() is not None else ""
+        return re.sub(r"\n\s*\n+", "\n\n", text)
+
+    @staticmethod
+    def _extract_odf(path: str) -> str:
+        from odf.opendocument import load
+        from odf import text as odf_text, teletype
+        doc = load(path)
+        paras = doc.getElementsByType(odf_text.H) + doc.getElementsByType(odf_text.P)
+        return "\n".join(t for t in (teletype.extractText(p).strip() for p in paras) if t)
+
+    async def add_files(self, paths: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Index newly imported files into the running engine.
+
+        Returns {path: {"documents": n, "images_queued": n, "error": str|None}}.
+        documents == 0 and no images queued means stored but not indexed
+        (unreadable format or no text).
+        """
+        async with self._import_lock:
+            added: Dict[str, Dict[str, Any]] = {}
+            docs: List[Document] = []
+            for path in paths:
+                queued_before, error = len(self.pending_images), None
+                try:
+                    file_docs = await asyncio.to_thread(self._load_file, path)
+                except Exception as e:
+                    logger.warning(f"[Import] {os.path.basename(path)} not indexed: {type(e).__name__}: {e}")
+                    file_docs, error = [], f"{type(e).__name__}: {e}"
+                file_docs += self._cached_image_docs
+                self._cached_image_docs = []
+                added[path] = {"documents": len(file_docs),
+                               "images_queued": len(self.pending_images) - queued_before,
+                               "error": error}
+                docs.extend(file_docs)
+            if docs:
+                await asyncio.to_thread(self._add_documents_live, docs)
+            self.image_stats["pending"] = len(self.pending_images)
+            if self.pending_images and (self._image_task is None or self._image_task.done()):
+                self._image_task = asyncio.create_task(self._index_pending_images())
+            logger.info(f"[Import] {len(paths)} file(s), {len(docs)} document(s) added")
+            return added
 
     # ------------------------------------------------------------------
     # Image indexing (vision model -> text description -> normal indexes)
@@ -520,10 +620,14 @@ class OptimizedRAGEngine:
 
     async def _index_pending_images(self):
         """Background task: describe queued images one by one and index them."""
-        total = len(self.pending_images)
-        logger.info(f"[Images] Describing {total} image(s) in the background with {self.vision_model}...")
+        logger.info(f"[Images] Describing {len(self.pending_images)} image(s) in the background with {self.vision_model}...")
         os.makedirs(self.image_cache_dir, exist_ok=True)
-        for k, entry in enumerate(list(self.pending_images), 1):
+        k = 0
+        # A while loop, not a snapshot: images queued by an import while this runs are picked up too.
+        while self.pending_images:
+            entry = self.pending_images[0]
+            k += 1
+            total = k - 1 + len(self.pending_images)
             t0 = time.time()
             try:
                 desc = await asyncio.to_thread(self._describe_image, entry["data"])
@@ -695,7 +799,7 @@ class OptimizedRAGEngine:
                 if slide.has_notes_slide and slide.notes_slide.notes_text_frame.text.strip():
                     lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
                 parts.append((f"slide {i}", "\n".join(lines)))
-        elif ext == ".xlsx":
+        elif ext in SPREADSHEET_EXTENSIONS:
             sheets = pd.read_excel(path, sheet_name=None, header=None)
             for name, sdf in sheets.items():
                 preamble, row_lines = self._sheet_table(str(name), sdf)
@@ -733,10 +837,9 @@ class OptimizedRAGEngine:
             ))
         return docs
 
-    def _load_text_file(self, path: str) -> List[Document]:
-        """Load a plain text/markdown file as a single document."""
-        with open(path, encoding="utf-8") as f:
-            text = f.read().strip()
+    def _text_document(self, path: str, text: str) -> List[Document]:
+        """Wrap a plain text file (txt, md, log, json, code, ...) as a single document."""
+        text = text.strip()
         if not text:
             return []
         stem = os.path.splitext(os.path.basename(path))[0]
@@ -751,13 +854,21 @@ class OptimizedRAGEngine:
             id_=f"doc_{stem}",
         )]
 
-    def _load_csv_file(self, path: str) -> List[Document]:
-        """Load one CSV file into documents (one per row)."""
+    def _load_csv_file(self, path: str, sep: str = ",") -> List[Document]:
+        """Load one CSV/TSV file into documents (one per row).
+
+        Knowledge-base CSVs (title/problem/resolution columns) get rich metadata.
+        Any other CSV is indexed like a spreadsheet: one "Column: value" document per row.
+        """
         source = os.path.basename(path)
         stem = os.path.splitext(source)[0]
         documents = []
-        df = pd.read_csv(path)
+        df = pd.read_csv(path, sep=sep)
         logger.info(f"  Loading {source} with columns: {df.columns.tolist()}")
+        if not {"title", "problem", "resolution"} & set(df.columns):
+            preamble, row_lines = self._sheet_table(stem, pd.concat([df.columns.to_frame().T, df], ignore_index=True))
+            parts = [(f"row {k + 1}", line) for k, line in enumerate(row_lines)] or [("", preamble)]
+            return self._make_text_documents(path, parts)
 
         for idx, row in df.iterrows():
             # -------------------------------------------------
@@ -899,6 +1010,9 @@ class OptimizedRAGEngine:
         - Semantic understanding from vectors
         - Exact matching from BM25
         """
+        if not self.nodes:                   # empty knowledge base: BM25Okapi cannot handle 0 docs
+            self.bm25_index = None
+            return
         tokenized_corpus = [self._tokenize(node.get_content()) for node in self.nodes]
         
         # Build the BM25 index
@@ -958,6 +1072,8 @@ class OptimizedRAGEngine:
         """
         if self.index is None:
             raise RuntimeError("Engine not initialized. Call initialize() first.")
+        if not self.nodes:
+            raise RuntimeError("The knowledge base is empty: import some files first.")
         
         # -------------------------------------------------
         # Start Timing (Operational Metrics)

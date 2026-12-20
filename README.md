@@ -145,6 +145,15 @@ npm run dev
 ### 4. Open the App
 - **Home (comparison UI)**: http://localhost:3000
 
+### 5. Import Files (any format)
+Open **Import Files** on the home page to add documents without restarting:
+- Choose the destination folder, or click **New subfolder** to create one inside it.
+- Drop or pick files of any format. They are saved under `SOURCE_DATA_DIR` (default `~/source-data`) and indexed straight away.
+- Text is extracted from PDF, Word, PowerPoint, Excel (.xlsx/.xlsm/.xls/.ods), CSV/TSV, HTML, RTF, OpenDocument (.odt/.odp), Markdown and any other text file (JSON, XML, logs, code...). Images are described by the vision model in the background. Other binary files are stored but not indexed.
+- Same-name files are kept side by side (`name (2).ext`).
+
+API: `GET /api/files`, `POST /api/folders` (`{"parent": "", "name": "..."}`), `POST /api/import` (multipart `files`, `folder`).
+
 ---
 
 ## 🎬 Demo Queries
