@@ -90,9 +90,17 @@ export default function ImportFiles() {
     if (open) refresh();
   }, [open, refresh]);
 
+  // An error is about the folder it happened in: drop it when another folder is chosen.
+  useEffect(() => {
+    setError(null);
+  }, [folder]);
+
   const addPicked = (list: FileList | null) => {
     if (!list) return;
-    setPicked((prev) => [...prev, ...Array.from(list)]);
+    // Copy now: the FileList is emptied when the input is reset right after this call,
+    // and the state updater below runs later.
+    const added = Array.from(list);
+    setPicked((prev) => [...prev, ...added]);
     setResults(null);
   };
 
@@ -216,6 +224,7 @@ export default function ImportFiles() {
                   onClick={() => {
                     setNewFolderOpen(false);
                     setNewFolderName('');
+                    setError(null);
                   }}
                   className="px-3 py-2 text-sm text-slate-500 hover:text-slate-700"
                 >
