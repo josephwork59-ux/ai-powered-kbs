@@ -259,7 +259,8 @@ async def query_knowledge_base_stream(request: QueryRequest):
       ...
       {"type": "result", "result": {...same body as /api/query...}}
     or, on failure, {"type": "error", "detail": "..."} as the last line.
-    Stages: vector, bm25, merge, rerank, generate, check.
+    Stages: vector, bm25, merge, rerank, generate, check. Steps that run on a
+    model (vector, rerank, generate, check) also carry "model": its name.
     Statuses: running, done, skipped.
     """
     if not rag_engine_optimized:
