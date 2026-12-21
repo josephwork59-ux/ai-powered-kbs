@@ -1108,11 +1108,21 @@ class OptimizedRAGEngine:
         if not self.nodes:
             raise RuntimeError("The knowledge base is empty: import some files first.")
 
+        # The model each step runs on; keyword search and merging use none.
+        step_models = {
+            "vector": self.embedding_model,
+            "rerank": self.rerank_model if self.enable_reranking and self.reranker else None,
+            "generate": self.llm_model,
+            "check": self.check_model,
+        }
+
         def report(stage: str, status: str, detail: str = "", ms: Optional[float] = None):
             """Tell the caller (the streaming endpoint) which step is running."""
             if progress is None:
                 return
             event = {"type": "stage", "stage": stage, "status": status}
+            if step_models.get(stage):
+                event["model"] = step_models[stage]
             if detail:
                 event["detail"] = detail
             if ms is not None:
@@ -1305,7 +1315,7 @@ Detailed answer:"""
         # -------------------------------------------------
         check_start = time.time()
         if self.check_model:
-            report("check", "running", self.check_model)
+            report("check", "running")
         grounded, grounded_p = self._check_grounded(question, context, answer)
         if grounded is not None:
             metrics["answer_check_ms"] = round((time.time() - check_start) * 1000, 2)

@@ -4,7 +4,8 @@
  * The backend's POST /api/query/stream reports each step of the search
  * (vector search, keyword search, merge, rerank, answer, answer check) as it
  * starts and finishes. This component lists those steps with their state,
- * what each found and how long it took, plus a running timer.
+ * the model each one runs on, what each found and how long it took, plus a
+ * running timer.
  */
 
 'use client';
@@ -17,24 +18,27 @@ export interface StageEvent {
   type: 'stage';
   stage: string;
   status: Exclude<StageStatus, 'pending'>;
+  model?: string;
   detail?: string;
   ms?: number;
 }
 
 export interface StageState {
   status: StageStatus;
+  model?: string;
   detail?: string;
   ms?: number;
   startedAt?: number;
 }
 
-export const STAGES: { key: string; label: string }[] = [
-  { key: 'vector', label: 'Searching by meaning (vector search)' },
-  { key: 'bm25', label: 'Searching by keyword (BM25)' },
-  { key: 'merge', label: 'Combining results' },
-  { key: 'rerank', label: 'Reranking by relevance' },
-  { key: 'generate', label: 'Writing the answer' },
-  { key: 'check', label: 'Checking the answer against the sources' },
+// usesModel: false for steps that are plain algorithms with no model.
+export const STAGES: { key: string; label: string; usesModel: boolean }[] = [
+  { key: 'vector', label: 'Searching by meaning (vector search)', usesModel: true },
+  { key: 'bm25', label: 'Searching by keyword (BM25)', usesModel: false },
+  { key: 'merge', label: 'Combining results', usesModel: false },
+  { key: 'rerank', label: 'Reranking by relevance', usesModel: true },
+  { key: 'generate', label: 'Writing the answer', usesModel: true },
+  { key: 'check', label: 'Checking the answer against the sources', usesModel: true },
 ];
 
 export function initialStages(): Record<string, StageState> {
@@ -51,6 +55,7 @@ export function applyStageEvent(
     ...prev,
     [event.stage]: {
       status: event.status,
+      model: event.model ?? old.model,
       detail: event.detail ?? old.detail,
       ms: event.ms,
       startedAt: event.status === 'running' ? Date.now() : old.startedAt,
@@ -121,12 +126,12 @@ export default function SearchStatus({ stages, startedAt, finishedAt, failed }: 
         <span className="text-xs font-mono text-slate-500">{formatMs(total)}</span>
       </div>
       <ol className="space-y-2">
-        {STAGES.map(({ key, label }) => {
+        {STAGES.map(({ key, label, usesModel }) => {
           const st = stages[key] ?? { status: 'pending' as StageStatus };
           const elapsed =
             st.status === 'running' && st.startedAt ? now - st.startedAt : st.ms;
           return (
-            <li key={key} className="flex items-center gap-3 text-sm">
+            <li key={key} className="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm">
               <Icon status={st.status} />
               <span
                 className={
@@ -141,6 +146,21 @@ export default function SearchStatus({ stages, startedAt, finishedAt, failed }: 
               >
                 {label}
               </span>
+              {st.model ? (
+                <span
+                  className="px-1.5 py-0.5 rounded bg-indigo-50 border border-indigo-100 text-[11px] font-mono text-indigo-700"
+                  title="Model used in this step"
+                >
+                  {st.model}
+                </span>
+              ) : (
+                !usesModel &&
+                st.status !== 'pending' && (
+                  <span className="text-[11px] text-slate-400 italic" title="This step is an algorithm, not a model">
+                    no model
+                  </span>
+                )
+              )}
               {st.detail && <span className="text-xs text-slate-500">· {st.detail}</span>}
               {elapsed !== undefined && (
                 <span className="ml-auto text-xs font-mono text-slate-400">{formatMs(elapsed)}</span>
