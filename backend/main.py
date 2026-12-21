@@ -44,7 +44,14 @@ load_dotenv()
 
 OLLAMA_BASE_URL = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
 # Folder whose files are all indexed (BM25 + vector). Override with SOURCE_DATA_DIR.
+# It lives outside the repo (which is public) so private documents never get committed.
 SOURCE_DATA_DIR = os.path.expanduser(os.getenv("SOURCE_DATA_DIR", "~/source-data"))
+REPO_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+
+
+def _inside_repo(path: str) -> bool:
+    path = os.path.realpath(path)
+    return path == REPO_DIR or path.startswith(REPO_DIR + os.sep)
 # Vision model used to describe images (charts, exhibits, photos) for indexing.
 # Set OLLAMA_VISION_MODEL="" to disable image indexing.
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
@@ -81,6 +88,12 @@ async def lifespan(app: FastAPI):
     logger.info("STARTUP: Initializing RAG engine")
     logger.info("="*70)
     
+    logger.info(f"Knowledge base folder: {SOURCE_DATA_DIR}")
+    if _inside_repo(SOURCE_DATA_DIR):
+        logger.warning(
+            f"SOURCE_DATA_DIR ({SOURCE_DATA_DIR}) is inside the git repo, which is public. "
+            "Move the data outside it (default ~/source-data) so it is never committed.")
+
     try:
         rag_engine_optimized = OptimizedRAGEngine(
             data_path=SOURCE_DATA_DIR,
