@@ -49,6 +49,11 @@ qdrant-client>=1.11.0
 llama-index-llms-ollama
 llama-index-embeddings-ollama
 
+# Called directly: the vision model (image descriptions) and the answer check
+ollama>=0.4.0
+# Reads, resizes and re-encodes images before they go to the vision model
+Pillow>=10.0.0
+
 # -------------------------------------------------
 # Hybrid Retrieval (BM25 Keyword Search)
 # -------------------------------------------------
