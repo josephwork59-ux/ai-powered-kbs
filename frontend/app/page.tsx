@@ -2,9 +2,9 @@
  * IT Knowledge Base - Query Page
  * ==============================
  *
- * Ask a question; the backend (POST /api/query) retrieves relevant
+ * Ask a question; the backend (POST /api/query/stream) retrieves relevant
  * knowledge base entries from Qdrant and generates a grounded answer
- * with a local Ollama model.
+ * with a local Ollama model, reporting each search step as it runs.
  */
 
 'use client';
@@ -12,6 +12,12 @@
 import { useState } from 'react';
 import Panel from '../components/Panel';
 import ImportFiles from '../components/ImportFiles';
+import SearchStatus, {
+  StageEvent,
+  StageState,
+  applyStageEvent,
+  initialStages,
+} from '../components/SearchStatus';
 
 interface Source {
   title: string;
@@ -34,6 +40,13 @@ interface QueryResult {
   metrics?: Record<string, number | boolean | string | undefined>;
 }
 
+const API = 'http://localhost:8000';
+
+type StreamEvent =
+  | StageEvent
+  | { type: 'result'; result: QueryResult }
+  | { type: 'error'; detail: string };
+
 const EXAMPLE_QUERIES = [
   'Error code ERR-1302 VPN connection refused',
   'How do I escalate a severe VPN outage affecting multiple users?',
@@ -47,6 +60,9 @@ export default function HomePage() {
   const [result, setResult] = useState<QueryResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activeQuery, setActiveQuery] = useState<string | null>(null);
+  const [stages, setStages] = useState<Record<string, StageState>>(initialStages);
+  const [startedAt, setStartedAt] = useState<number | null>(null);
+  const [finishedAt, setFinishedAt] = useState<number | null>(null);
 
   const executeQuery = async (queryText: string) => {
     if (!queryText.trim()) {
@@ -58,23 +74,63 @@ export default function HomePage() {
     setError(null);
     setResult(null);
     setActiveQuery(queryText);
+    setStages(initialStages());
+    setStartedAt(Date.now());
+    setFinishedAt(null);
 
     try {
-      const response = await fetch('http://localhost:8000/api/query', {
+      const response = await fetch(`${API}/api/query/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ question: queryText.trim() }),
       });
 
-      if (!response.ok) {
+      if (!response.ok || !response.body) {
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.detail || 'Failed to get an answer');
       }
 
-      setResult(await response.json());
+      // The body is newline-delimited JSON: stage updates, then the result.
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      let finished = false;
+      const handle = (line: string) => {
+        if (!line.trim()) return;
+        const event = JSON.parse(line) as StreamEvent;
+        if (event.type === 'stage') {
+          setStages((prev) => applyStageEvent(prev, event));
+        } else if (event.type === 'result') {
+          finished = true;
+          setResult(event.result);
+        } else if (event.type === 'error') {
+          finished = true;
+          throw new Error(event.detail || 'Failed to get an answer');
+        }
+      };
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const lines = buffer.split('\n');
+        buffer = lines.pop() ?? '';
+        lines.forEach(handle);
+      }
+      handle(buffer + decoder.decode());
+      if (!finished) throw new Error('The connection closed before the answer arrived');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'An error occurred');
+      // Mark whatever was still running as stopped.
+      setStages((prev) =>
+        Object.fromEntries(
+          Object.entries(prev).map(([k, v]) => [
+            k,
+            v.status === 'running' ? { ...v, status: 'skipped' as const, detail: 'stopped' } : v,
+          ]),
+        ),
+      );
     } finally {
+      setFinishedAt(Date.now());
       setLoading(false);
     }
   };
@@ -153,6 +209,13 @@ export default function HomePage() {
             </button>
           </form>
         </div>
+
+        <SearchStatus
+          stages={stages}
+          startedAt={startedAt}
+          finishedAt={finishedAt}
+          failed={!loading && error !== null && startedAt !== null}
+        />
 
         {result && (
           <Panel

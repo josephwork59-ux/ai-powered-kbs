@@ -14,6 +14,8 @@ Architecture:
 
 import os
 import re
+import json
+import asyncio
 import shutil
 import logging
 from typing import List, Optional, Dict, Any
@@ -21,6 +23,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, UploadFile, File, Form
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, ConfigDict
 from dotenv import load_dotenv
 
@@ -243,6 +246,66 @@ async def query_knowledge_base(request: QueryRequest):
     except Exception as e:
         logger.error(f"Query error: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/query/stream")
+async def query_knowledge_base_stream(request: QueryRequest):
+    """
+    Same query as /api/query, but streams its progress as it runs.
+
+    The response is newline-delimited JSON, one object per line:
+      {"type": "stage", "stage": "vector", "status": "running"}
+      {"type": "stage", "stage": "vector", "status": "done", "detail": "20 chunks", "ms": 85.2}
+      ...
+      {"type": "result", "result": {...same body as /api/query...}}
+    or, on failure, {"type": "error", "detail": "..."} as the last line.
+    Stages: vector, bm25, merge, rerank, generate, check.
+    Statuses: running, done, skipped.
+    """
+    if not rag_engine_optimized:
+        raise HTTPException(status_code=503, detail="RAG engine not initialized")
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question cannot be empty")
+
+    loop = asyncio.get_running_loop()
+    events: asyncio.Queue = asyncio.Queue()
+
+    def progress(event: Dict[str, Any]):
+        # Called from the worker thread: hand the event to the event loop.
+        loop.call_soon_threadsafe(events.put_nowait, event)
+
+    def run_query():
+        # The engine's query is CPU/IO-bound with no awaits inside, so run it
+        # in a worker thread; that keeps the server responsive and lets the
+        # progress events be sent while each step is still running.
+        return asyncio.run(rag_engine_optimized.query(question, progress=progress))
+
+    async def worker():
+        try:
+            result = await asyncio.to_thread(run_query)
+            await events.put({"type": "result", "result": QueryResponse(**result).model_dump()})
+        except Exception as e:
+            logger.error(f"Query error: {e}")
+            await events.put({"type": "error", "detail": str(e)})
+
+    async def stream():
+        logger.info(f"[/api/query/stream] Processing: {question}")
+        task = asyncio.create_task(worker())
+        try:
+            while True:
+                event = await events.get()
+                yield json.dumps(event) + "\n"
+                if event["type"] in ("result", "error"):
+                    break
+        finally:
+            # If the client disconnects, the query still finishes in its thread;
+            # just make sure the task is not left un-awaited.
+            if not task.done():
+                task.add_done_callback(lambda t: t.exception())
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
 
 
 @app.get("/api/stats")

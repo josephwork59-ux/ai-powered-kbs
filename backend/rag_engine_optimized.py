@@ -42,7 +42,7 @@ import hashlib
 import time
 import logging
 import math
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Callable
 from datetime import datetime
 import pandas as pd
 
@@ -1085,7 +1085,8 @@ class OptimizedRAGEngine:
         
         return results
     
-    async def query(self, question: str) -> Dict[str, Any]:
+    async def query(self, question: str,
+                    progress: Optional[Callable[[Dict[str, Any]], None]] = None) -> Dict[str, Any]:
         """
         Execute a RAG query with all Clip 3 enhancements.
         
@@ -1106,6 +1107,20 @@ class OptimizedRAGEngine:
             raise RuntimeError("Engine not initialized. Call initialize() first.")
         if not self.nodes:
             raise RuntimeError("The knowledge base is empty: import some files first.")
+
+        def report(stage: str, status: str, detail: str = "", ms: Optional[float] = None):
+            """Tell the caller (the streaming endpoint) which step is running."""
+            if progress is None:
+                return
+            event = {"type": "stage", "stage": stage, "status": status}
+            if detail:
+                event["detail"] = detail
+            if ms is not None:
+                event["ms"] = round(ms, 1)
+            try:
+                progress(event)
+            except Exception as e:  # a closed connection must not break the query
+                logger.debug(f"progress callback failed: {e}")
         
         # -------------------------------------------------
         # Start Timing (Operational Metrics)
@@ -1122,6 +1137,7 @@ class OptimizedRAGEngine:
         # Step 1: Vector Retrieval (Semantic Similarity)
         # -------------------------------------------------
         vector_start = time.time()
+        report("vector", "running")
         
         # Create retriever from index
         vector_retriever = self.index.as_retriever(
@@ -1134,6 +1150,7 @@ class OptimizedRAGEngine:
         
         metrics["vector_retrieval_ms"] = round(vector_time * 1000, 2)
         metrics["vector_results_count"] = len(vector_results)
+        report("vector", "done", f"{len(vector_results)} chunks", vector_time * 1000)
         
         # -------------------------------------------------
         # Step 2: BM25 Retrieval (Keyword Matching)
@@ -1141,12 +1158,16 @@ class OptimizedRAGEngine:
         bm25_results = []
         if self.enable_hybrid:
             bm25_start = time.time()
+            report("bm25", "running")
             bm25_results = self._bm25_search(question, self.bm25_top_k)
             bm25_time = time.time() - bm25_start
             
             logger.info(f"  [BM25] Retrieved {len(bm25_results)} chunks in {bm25_time*1000:.1f}ms")
             metrics["bm25_retrieval_ms"] = round(bm25_time * 1000, 2)
             metrics["bm25_results_count"] = len(bm25_results)
+            report("bm25", "done", f"{len(bm25_results)} chunks", bm25_time * 1000)
+        else:
+            report("bm25", "skipped", "keyword search is off")
         
         # -------------------------------------------------
         # Step 3: Merge Results (Hybrid Fusion)
@@ -1178,6 +1199,8 @@ class OptimizedRAGEngine:
             metrics["hybrid_unique_from_bm25"] = bm25_unique_count
         
         metrics["merged_results_count"] = len(merged_results)
+        report("merge", "done", f"{len(merged_results)} unique chunks"
+               + (f" ({bm25_unique_count} from keyword search only)" if self.enable_hybrid else ""))
         
         # -------------------------------------------------
         # Step 4: Reranking (Relevance Optimization)
@@ -1186,6 +1209,7 @@ class OptimizedRAGEngine:
         
         if self.enable_reranking and self.reranker and len(merged_results) > 0:
             rerank_start = time.time()
+            report("rerank", "running", f"{len(merged_results)} chunks")
             
             # Reranker expects list of NodeWithScore
             final_results = self.reranker.postprocess_nodes(
@@ -1212,8 +1236,10 @@ class OptimizedRAGEngine:
 
             metrics["rerank_time_ms"] = round(rerank_time * 1000, 2)
             metrics["rerank_applied"] = True
+            report("rerank", "done", f"kept top {len(final_results)}", rerank_time * 1000)
         else:
             metrics["rerank_applied"] = False
+            report("rerank", "skipped", "reranking is off" if not self.enable_reranking else "nothing to rerank")
         
         # For lookups in price tables, hand the LLM only rows that fit the question
         final_results = filter_rows(question, final_results, self.nodes)
@@ -1222,6 +1248,7 @@ class OptimizedRAGEngine:
         # Step 5: Generate Answer with LLM
         # -------------------------------------------------
         llm_start = time.time()
+        report("generate", "running", f"from {len(final_results)} excerpts")
         
         # Build context from retrieved chunks
         context_parts = []
@@ -1271,11 +1298,14 @@ Detailed answer:"""
         
         llm_time = time.time() - llm_start
         metrics["llm_generation_ms"] = round(llm_time * 1000, 2)
+        report("generate", "done", f"{len(answer.split())} words", llm_time * 1000)
         
         # -------------------------------------------------
         # Step 5b: Check the answer and rate confidence
         # -------------------------------------------------
         check_start = time.time()
+        if self.check_model:
+            report("check", "running", self.check_model)
         grounded, grounded_p = self._check_grounded(question, context, answer)
         if grounded is not None:
             metrics["answer_check_ms"] = round((time.time() - check_start) * 1000, 2)
@@ -1286,6 +1316,13 @@ Detailed answer:"""
         if relevance is not None:
             metrics["relevance_score"] = round(relevance, 3)
         metrics["confidence"] = self._confidence(grounded, relevance)
+        if not self.check_model:
+            report("check", "skipped", "answer check is off")
+        elif grounded is None:
+            report("check", "skipped", "check failed", (time.time() - check_start) * 1000)
+        else:
+            report("check", "done", f"{'grounded' if grounded else 'not grounded'}, confidence {metrics['confidence']}",
+                   (time.time() - check_start) * 1000)
         logger.info(f"  [Check] grounded={grounded} relevance={relevance} -> confidence {metrics['confidence']}")
         
         # -------------------------------------------------
