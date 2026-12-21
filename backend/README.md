@@ -85,8 +85,10 @@ Put your knowledge base files in `~/source-data/` (i.e. `$HOME/source-data`). Ev
 python main.py
 
 # Or using uvicorn directly
-uvicorn main:app --reload --host 0.0.0.0 --port 8000
+uvicorn main:app --host 0.0.0.0 --port 8000
 ```
+
+Reload mode is off on purpose: restart the server after changing the code.
 
 The backend will:
 1. Load the IT knowledge base data
@@ -178,14 +180,19 @@ If port 8000 is already in use:
 
 ```bash
 # Change port in main.py or use uvicorn with custom port
-uvicorn main:app --reload --port 8001
+uvicorn main:app --port 8001
 ```
 
 ## Development Tips
 
-### Hot Reload
+### Restarting After Code Changes
 
-The `--reload` flag automatically restarts the server when you make code changes.
+The server does not reload itself: stop it (Ctrl+C) and start it again after
+editing the code. Avoid `--reload`. In reload mode uvicorn reserves port 8000
+straight away but only starts answering once the index is built, a few minutes
+later. Under WSL's mirrored networking (`networkingMode=mirrored`) that leaves
+`localhost:8000` unreachable for the whole run, while the machine's network
+address still works.
 
 ### Logging
 

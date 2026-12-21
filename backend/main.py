@@ -451,4 +451,9 @@ async def import_files(files: List[UploadFile] = File(...), folder: str = Form("
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True)
+    # No reload mode: with reload, uvicorn reserves the port at once but only
+    # starts answering after the (minutes-long) index build. Under WSL's
+    # mirrored networking that leaves localhost:8000 unreachable for the whole
+    # run. Without reload the port opens only when the server is ready.
+    # Restart the server by hand after editing the code.
+    uvicorn.run("main:app", host="0.0.0.0", port=8000)
