@@ -16,8 +16,10 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 
-# Data files (keep demo files)
-source-data/*.csv
+# Data files: everything imported into source-data stays local (any format,
+# any subfolder). Only the demo files below are tracked.
+source-data/*
+!source-data/.gitkeep
 !source-data/diverse_it_kb.csv
 !source-data/README.md
 
