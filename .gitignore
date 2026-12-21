@@ -16,12 +16,10 @@ node_modules/
 frontend/node_modules/
 frontend/.next/
 
-# Data files: everything imported into source-data stays local (any format,
-# any subfolder). Only the demo files below are tracked.
-source-data/*
-!source-data/.gitkeep
-!source-data/diverse_it_kb.csv
-!source-data/README.md
+# Knowledge base data lives outside the repo, in ~/source-data (SOURCE_DATA_DIR).
+# Never commit a data folder here: this repo is public. Demo files are kept in
+# ~/tracked-demo-data, also outside the repo.
+source-data/
 
 # Documentation (internal notes, not for GitHub)
 docs/

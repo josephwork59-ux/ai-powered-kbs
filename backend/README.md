@@ -74,7 +74,8 @@ Put your knowledge base files in `~/source-data/` (i.e. `$HOME/source-data`). Ev
   - Run `ollama pull qwen2.5vl:7b` first.
   - Descriptions are made in the background, so the server starts straight away and images become searchable as they finish. On a CPU-only machine this takes about 2-3 minutes per image. Progress is in the log (`[Images]`) and `GET /api/stats` (`images`).
   - Descriptions are cached in `backend/.image_cache/`, so each unique image is only processed once. Repeated pictures are indexed once.
-- To use a different folder, set the `SOURCE_DATA_DIR` environment variable.
+- The folder is outside the repo on purpose, so private documents never end up in git. To use a different folder, set the `SOURCE_DATA_DIR` environment variable, and keep it outside the repo too (the backend logs a warning if it is inside).
+- To try the demo, copy the demo data, kept in `~/tracked-demo-data` (`$HOME/tracked-demo-data`, outside the repo): `mkdir -p ~/source-data && cp ~/tracked-demo-data/diverse_it_kb.csv ~/source-data/`.
 - The index is rebuilt from scratch on every startup, so **restart the backend after adding, changing or removing files**.
 - Install the parsers with the rest of the dependencies: `pip install -r requirements.txt` (adds `python-docx`, `python-pptx`, `openpyxl`).
 

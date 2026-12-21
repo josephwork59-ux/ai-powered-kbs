@@ -131,9 +131,15 @@ pip install -r requirements.txt
 # Create .env file
 echo "OLLAMA_BASE_URL=http://localhost:11434" > .env
 
+# Put the demo data in the knowledge base folder (outside the repo)
+mkdir -p ~/source-data
+cp ~/tracked-demo-data/diverse_it_kb.csv ~/source-data/
+
 # Start server
 python main.py
 ```
+
+The knowledge base folder is `~/source-data` (`$HOME/source-data`), outside the repo so private documents never end up in git. Set `SOURCE_DATA_DIR` to use another folder outside the repo.
 
 ### 3. Start the Frontend
 ```bash
@@ -239,7 +245,7 @@ For teaching, walk through these files in order:
 
 1. `backend/rag_engine_optimized.py` - Optimized engine with comments
 2. `backend/main.py` - FastAPI app and endpoints
-3. `~/source-data/` - Your knowledge base files (.txt, .md, .csv, .docx, .pptx, .xlsx), all indexed for BM25 + vector search
+3. `~/source-data/` - Your knowledge base files (any format), all indexed for BM25 + vector search. Demo data to copy there: `~/tracked-demo-data/`
 4. `frontend/app/page.tsx` - Query UI
 
 ---
