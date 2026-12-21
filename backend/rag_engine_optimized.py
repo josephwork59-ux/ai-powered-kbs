@@ -109,6 +109,30 @@ SUPPORTED_EXTENSIONS = (
 logger = logging.getLogger(__name__)
 
 
+# A form block (a quote or cost breakdown) longer than this is split like any other text.
+WHOLE_BLOCK_MAX_CHARS = 4000
+
+
+class WholeBlock(str):
+    """Extracted text that must stay in one chunk (a form block from a sheet).
+
+    title is the block's first row (for example "Quote #2.4 - Office link ..."),
+    used to find the block when a question names it.
+    """
+    title = ""
+
+    @classmethod
+    def titled(cls, text: str, title: str) -> "WholeBlock":
+        block = cls(text)
+        block.title = title
+        return block
+
+
+def _norm_title(text: str) -> str:
+    """Lower-case words, numbers, # and . only: for comparing a question with a block title."""
+    return re.sub(r"[^a-z0-9#.]+", " ", text.lower()).strip(" .")
+
+
 class OptimizedRAGEngine:
     """
     Production-optimized RAG engine for Clip 3.
@@ -226,6 +250,10 @@ class OptimizedRAGEngine:
             # list) stays in one chunk instead of being cut mid-sentence.
             paragraph_separator="\n",
         )
+        # Form blocks (quotes, cost breakdowns) stay in one chunk: split across
+        # chunks, their lines get retrieved separately, out of order or not at all.
+        self.whole_parser = SentenceSplitter(
+            chunk_size=2048, chunk_overlap=0, paragraph_separator="\n")
         
         # -------------------------------------------------
         # Clip 3: Reranker (Local Model)
@@ -609,9 +637,18 @@ class OptimizedRAGEngine:
         )
         return resp["message"]["content"].strip()
 
+    def _parse_nodes(self, docs: List[Document]) -> list:
+        """Chunk documents; form blocks marked keep_whole stay in one chunk."""
+        whole = [d for d in docs if d.metadata.get("keep_whole")]
+        rest = [d for d in docs if not d.metadata.get("keep_whole")]
+        nodes = self.node_parser.get_nodes_from_documents(rest) if rest else []
+        if whole:
+            nodes += self.whole_parser.get_nodes_from_documents(whole)
+        return nodes
+
     def _add_documents_live(self, docs: List[Document]):
         """Add documents to the running vector + BM25 indexes."""
-        nodes = self.node_parser.get_nodes_from_documents(docs)
+        nodes = self._parse_nodes(docs)
         self.index.insert_nodes(nodes)
         self.documents.extend(docs)
         self.nodes.extend(nodes)             # append-only, so the old BM25 index stays valid until swapped
@@ -727,6 +764,57 @@ class OptimizedRAGEngine:
             return str(int(v)) if v.is_integer() else f"{v:.4f}".rstrip("0").rstrip(".")
         return re.sub(r"\s+", " ", str(v)).strip()
 
+    @staticmethod
+    def _format_number(v, fmt: Optional[str]) -> Optional[str]:
+        """Render a number the way Excel shows it ("$741.00", "3,800.00", "15%").
+
+        Without this a cell shown as $741.00 is indexed as 741, so answers lose
+        the currency symbol and decimals of the source. Returns None for formats
+        it does not handle (General, text, dates), which keeps the plain value.
+        """
+        if fmt in (None, "", "General", "@") or isinstance(v, bool):
+            return None
+        sec = fmt.split(";")[0]
+        sec = re.sub(r"\[\$([^\]-]*)[^\]]*\]", lambda m: f'"{m.group(1)}"', sec)  # [$HK$-409] -> "HK$"
+        sec = re.sub(r"\[[^\]]*\]", "", sec)                                        # colours, conditions
+        if re.search(r"[ymdhs]", re.sub(r'"[^"]*"', "", sec), re.I):
+            return None                                                             # a date/time format
+        core = re.search(r"[#0][#0,]*(\.[0#]+)?", sec)
+        if not core:
+            return None
+
+        def literal(t):
+            t = re.sub(r"_.|\*.", "", t)                     # padding and fill characters
+            return re.sub(r'"([^"]*)"|\\(.)', lambda m: m.group(1) or m.group(2) or "", t)
+
+        before, after = literal(sec[:core.start()]), literal(sec[core.end():])
+        pct = "%" in after
+        num = float(v) * (100 if pct else 1)
+        decimals = len(core.group(1)) - 1 if core.group(1) else 0
+        body = f"{abs(num):,.{decimals}f}" if "," in core.group(0) else f"{abs(num):.{decimals}f}"
+        return f"{'-' if num < 0 else ''}{before}{body}{after}".strip()
+
+    def _excel_frames(self, path: str) -> Dict[str, "pd.DataFrame"]:
+        """Sheets of an .xlsx/.xlsm as text cells, numbers formatted as Excel shows them."""
+        import openpyxl
+        wb = openpyxl.load_workbook(path, data_only=True)
+        frames = {}
+        for ws in wb.worksheets:
+            rows = []
+            for row in ws.iter_rows():
+                cells = []
+                for c in row:
+                    v = c.value
+                    if isinstance(v, (int, float)) and not isinstance(v, bool):
+                        v = self._format_number(v, c.number_format) or v
+                    elif hasattr(v, "hour") and hasattr(v, "date") and (v.hour, v.minute, v.second) == (0, 0, 0):
+                        v = v.date().isoformat()                         # a date, not a timestamp
+                    cells.append(v)
+                rows.append(cells)
+            frames[ws.title] = pd.DataFrame(rows, dtype=object)
+        wb.close()
+        return frames
+
     def _sheet_table(self, name: str, sdf: "pd.DataFrame"):
         """Turn a sheet into (preamble, row_lines) where every row repeats its column names.
 
@@ -765,6 +853,28 @@ class OptimizedRAGEngine:
             # a header row is labels; a data row carries numbers (prices, speeds, counts)
             return any(re.fullmatch(r"[$€£¥]?\s?-?[\d,]*\.?\d+\s?%?", c) for c in r if c)
 
+        def is_form(header_row, data_rows):
+            """True when the block is a laid-out form (a quote or cost breakdown), not a table.
+
+            In a real table every value sits under a column name. In a form, the
+            "header" is just the first line item: notes and totals land in columns
+            with no name, and section labels sit alone on their row. Labelling such
+            rows with the first row's cells ("Item: a. Router rental") misleads the
+            LLM, so these blocks are kept verbatim instead.
+            """
+            cells = misfit = 0
+            for r in data_rows:
+                filled = [i for i, c in enumerate(r) if c]
+                cells += len(filled)
+                misfit += sum(1 for i in filled if i >= len(header_row) or not header_row[i])
+                if len(filled) == 1 and len(data_rows) > 2:
+                    misfit += 1          # a section label on its own row
+            return cells > 0 and misfit / cells > 0.2
+
+        def verbatim(rows):
+            # each row as its cells in order, the way it reads in the sheet
+            return "\n".join(" | ".join(c for c in r if c) for r in rows)
+
         prefix = f"[{name}]"
         lines, caption, plain = [], [], []
         header, title = None, ""
@@ -779,6 +889,13 @@ class OptimizedRAGEngine:
                     text = " ".join(" | ".join(c for c in r if c) for r in rows)
                     # a short title/caption above the next table, or trailing notes
                     (caption if len(text) < 400 and len(blocks) > 1 else plain).append(text)
+                    continue
+                if is_form(rows[header_idx], rows[header_idx + 1:]):
+                    # Keep the whole form as one entry, in sheet order, so a question
+                    # about it gets every line (and only its lines) from one chunk.
+                    lines.append(WholeBlock.titled("\n".join(caption + [prefix, verbatim(rows)]),
+                                                   " | ".join(c for c in rows[0] if c)))
+                    caption, header = [], None
                     continue
                 header = rows[header_idx]
                 title = " ".join(caption + [c for r in rows[:header_idx] for c in r if c])
@@ -832,7 +949,10 @@ class OptimizedRAGEngine:
                     lines.append("Notes: " + slide.notes_slide.notes_text_frame.text.strip())
                 parts.append((f"slide {i}", "\n".join(lines)))
         elif ext in SPREADSHEET_EXTENSIONS:
-            sheets = pd.read_excel(path, sheet_name=None, header=None)
+            if ext in (".xlsx", ".xlsm"):
+                sheets = self._excel_frames(path)        # keeps Excel's number formats
+            else:
+                sheets = pd.read_excel(path, sheet_name=None, header=None)
             for name, sdf in sheets.items():
                 preamble, row_lines = self._sheet_table(str(name), sdf)
                 if not row_lines:                       # no table structure: whole sheet as one part
@@ -842,6 +962,15 @@ class OptimizedRAGEngine:
                 # chunk holds only the row(s) it is about, not dozens of look-alike neighbours.
                 group = 1 if len(row_lines) <= 500 else 10
                 for k in range(0, len(row_lines), group):
+                    if isinstance(row_lines[k], WholeBlock):
+                        # a form block: its own document, named by its first row (its title)
+                        block = row_lines[k].split(f"[{name}]\n", 1)[-1]
+                        first = block.split("\n", 1)[0].split(" | ")[0].strip()
+                        label = f"sheet {name}: {first[:90]}" if first else f"sheet {name} row {k + 1}"
+                        body = row_lines[k]
+                        parts.append((label, WholeBlock.titled(f"{preamble}\n{body}" if preamble else body,
+                                                               row_lines[k].title)))
+                        continue
                     label = f"sheet {name} row {k + 1}" if group == 1 else f"sheet {name} rows {k + 1}-{k + group}"
                     body = "\n\n".join(row_lines[k:k + group])
                     parts.append((label, f"{preamble}\n{body}" if preamble else body))
@@ -852,12 +981,14 @@ class OptimizedRAGEngine:
         source = os.path.basename(path)
         stem = os.path.splitext(source)[0]
         docs = []
+        keep_whole = [isinstance(text, WholeBlock) and len(text) <= WHOLE_BLOCK_MAX_CHARS
+                      for _, text in parts]
         for i, (label, text) in enumerate(parts):
             text = text.strip()
             if not text:
                 continue
             title = f"{stem} ({label})" if label else stem
-            docs.append(Document(
+            doc = Document(
                 text=f"Title: {title}\n\n{text}",
                 metadata={
                     "doc_id": f"{stem}:{i}", "title": title, "system": "Unknown",
@@ -866,7 +997,13 @@ class OptimizedRAGEngine:
                     "priority": "Medium", "tags": "", "source_file": source,
                 },
                 id_=f"doc_{stem}_{i}",
-            ))
+            )
+            if keep_whole[i]:
+                doc.metadata["keep_whole"] = True
+                doc.metadata["block_title"] = getattr(parts[i][1], "title", "")
+                doc.excluded_embed_metadata_keys += ["keep_whole", "block_title"]
+                doc.excluded_llm_metadata_keys += ["keep_whole", "block_title"]
+            docs.append(doc)
         return docs
 
     def _text_document(self, path: str, text: str) -> List[Document]:
@@ -984,7 +1121,7 @@ class OptimizedRAGEngine:
         # We do this separately so we can keep a reference to the nodes
         # for BM25 indexing. When using external vector stores like Qdrant,
         # the docstore doesn't always retain all nodes.
-        self.nodes = self.node_parser.get_nodes_from_documents(self.documents)
+        self.nodes = self._parse_nodes(self.documents)
         logger.info(f"  Parsed {len(self.nodes)} text nodes from {len(self.documents)} documents")
         
         storage_context = StorageContext.from_defaults(
@@ -1116,12 +1253,13 @@ class OptimizedRAGEngine:
             "check": self.check_model,
         }
 
-        def report(stage: str, status: str, detail: str = "", ms: Optional[float] = None):
+        def report(stage: str, status: str, detail: str = "", ms: Optional[float] = None,
+                   use_model: bool = True):
             """Tell the caller (the streaming endpoint) which step is running."""
             if progress is None:
                 return
             event = {"type": "stage", "stage": stage, "status": status}
-            if step_models.get(stage):
+            if use_model and step_models.get(stage):
                 event["model"] = step_models[stage]
             if detail:
                 event["detail"] = detail
@@ -1146,6 +1284,16 @@ class OptimizedRAGEngine:
         # -------------------------------------------------
         # Step 1: Vector Retrieval (Semantic Similarity)
         # -------------------------------------------------
+        # A question that is exactly a form block's title needs no search at all:
+        # answer with that block as written.
+        exact_block, pinned = self._title_lookup(question, [])
+        if exact_block is not None:
+            logger.info(f"  [Title] exact match: {exact_block.metadata.get('block_title', '')[:60]}")
+            metrics["title_match"] = "exact"
+            for stage in ("vector", "bm25", "merge", "rerank"):
+                report(stage, "skipped", "not needed: exact title match", use_model=False)
+            return self._exact_result(question, exact_block, pinned, metrics, start_time, report)
+
         vector_start = time.time()
         report("vector", "running")
         
@@ -1254,10 +1402,22 @@ class OptimizedRAGEngine:
         # For lookups in price tables, hand the LLM only rows that fit the question
         final_results = filter_rows(question, final_results, self.nodes)
 
+        # A question that names a form block (a quote or cost breakdown) by its title
+        # gets that block only: look-alike blocks (other solutions) would mix in.
+        exact_block, pinned = self._title_lookup(question, final_results)
+        if pinned:
+            final_results = pinned
+            metrics["title_match"] = "exact" if exact_block else "partial"
+            logger.info(f"  [Title] {'exact' if exact_block else 'partial'} match: "
+                        + ", ".join(n.node.metadata.get("block_title", "")[:60] for n in pinned))
+
         # -------------------------------------------------
         # Step 5: Generate Answer with LLM
         # -------------------------------------------------
         llm_start = time.time()
+        if exact_block is not None:
+            return self._exact_result(question, exact_block, final_results, metrics, start_time, report)
+
         report("generate", "running", f"from {len(final_results)} excerpts")
         
         # Build context from retrieved chunks
@@ -1285,6 +1445,7 @@ Write a thorough, detailed answer:
 - For broad questions (for example "list the features"), cover every relevant point found in the excerpts; do not stop at a one-line summary.
 - If the question asks for one specific fact (a price, fee, term, speed, name or number), answer with only the entry that matches every detail in the question (same product, location, term and so on). Ignore excerpts about other products, locations or currencies, and do not list their values.
 - Give every value and every item that applies: for fees, both the monthly rate and the one-time fee; for lists, all entries.
+- If the question names a quote, solution, cost breakdown, form or table (by its title or reference number) and an excerpt contains it, reproduce it in full: every line in the original order, with labels, item letters, codes and values exactly as written, keeping currency symbols, thousands separators and decimals (for example $3,800.00). Do not rename, merge, reorder, recalculate or drop lines, and use only the excerpt with that exact title, not similar ones.
 - Quote units and currencies exactly as written in the excerpt (for example SGD or HKD); never substitute "$".
 - Organize the answer with short plain-text headings (a line ending in a colon) and "-" bullet points, as fits the question. Do not use Markdown symbols such as ** or #.
 - Include specific details such as names, numbers, locations, options and conditions when the excerpts give them.
@@ -1335,6 +1496,71 @@ Detailed answer:"""
                    (time.time() - check_start) * 1000)
         logger.info(f"  [Check] grounded={grounded} relevance={relevance} -> confidence {metrics['confidence']}")
         
+        return self._finish(question, answer, final_results, metrics, start_time)
+
+    def _title_lookup(self, question: str, results: List[NodeWithScore]):
+        """Find form blocks whose title the question names.
+
+        Returns (exact_node, pinned): exact_node is the block whose whole title is
+        the question (shown verbatim, no LLM), pinned the blocks whose title
+        contains the question or is contained in it (only these go to the LLM).
+        Looks through every indexed block, not just the retrieved ones, so a
+        named block is found even if retrieval ranked it low.
+        """
+        q = _norm_title(question)
+        if len(q) < 8:
+            return None, []
+        exact, partial = [], []
+        seen = set()
+        for node in self.nodes:
+            title = node.metadata.get("block_title")
+            if not title or node.node_id in seen:
+                continue
+            seen.add(node.node_id)
+            t = _norm_title(title)
+            if not t:
+                continue
+            # the title's leading name, e.g. "quote #2.4" from
+            # "Quote #2.4 - Office link with backup | 12-month contract"
+            key = _norm_title(re.split(r"\s+[-–|]\s+", title)[0])
+            inside = lambda a, b: re.search(rf"(?<![a-z0-9#.]){re.escape(a)}(?![a-z0-9.])", b)
+            if q == t:
+                exact.append(node)
+            elif inside(q, t) or inside(t, q) or (len(key) >= 8 and re.search(r"\d", key) and inside(key, q)):
+                partial.append(node)
+        matches = exact or partial
+        if not matches or len(matches) > 3:      # too many: the question is not about one block
+            return None, []
+        scores = {r.node.node_id: r.score for r in results}
+        pinned = [NodeWithScore(node=n, score=scores.get(n.node_id, 1.0)) for n in matches]
+        pinned.sort(key=lambda r: -(r.score or 0))
+        return (exact[0] if len(exact) == 1 else None), pinned
+
+    @staticmethod
+    def _verbatim_answer(node) -> str:
+        """A form block as written in its sheet, without the index's title line."""
+        text = node.get_content()
+        title = node.metadata.get("block_title", "")
+        body = text[text.index(title):] if title and title in text else text
+        return f"From {node.metadata.get('source_file', 'the source')}, as written:\n\n{body.strip()}"
+
+    def _exact_result(self, question: str, block, results: List[NodeWithScore],
+                      metrics: Dict[str, Any], start_time: float, report) -> Dict[str, Any]:
+        """Answer with a form block exactly as written: no LLM, nothing to check."""
+        metrics["llm_generation_ms"] = 0
+        report("generate", "skipped", "exact title match: shown as written in the source", use_model=False)
+        report("check", "skipped", "answer is the source text itself", use_model=False)
+        metrics["grounded"] = True
+        relevance = self._relevance(results)
+        if relevance is None or not self.enable_reranking:
+            relevance = 1.0                        # the question is the block's own title
+        metrics["relevance_score"] = round(relevance, 3)
+        metrics["confidence"] = self._confidence(True, relevance)
+        return self._finish(question, self._verbatim_answer(block), results, metrics, start_time)
+
+    def _finish(self, question: str, answer: str, final_results: List[NodeWithScore],
+                metrics: Dict[str, Any], start_time: float) -> Dict[str, Any]:
+        """Build the sources list and final metrics, and return the query result."""
         # -------------------------------------------------
         # Step 6: Format Sources with Rich Metadata
         # -------------------------------------------------
