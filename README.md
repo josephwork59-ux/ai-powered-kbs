@@ -108,7 +108,7 @@ ai-powered-kbs/
 - Python 3.10+
 - Node.js 18+
 - Docker (for Qdrant)
-- Ollama running locally (`ollama pull qwen3:14b`, `ollama pull granite-embedding:278m` and `ollama pull kev:4b-q4_K_M`)
+- Ollama running locally (`ollama pull gemma4:26b`, `ollama pull granite-embedding:278m` and `ollama pull kev:4b-q4_K_M`)
 
 ### 1. Start Qdrant
 ```bash

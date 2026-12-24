@@ -3,7 +3,7 @@
 Run from backend/ (needs Qdrant and Ollama):  python eval/run_answers.py [ids...]
 
 For each question in questions.json the engine answers exactly as the app does
-(retrieval, rerank, row filter, qwen3 answer, groundedness check). The expected
+(retrieval, rerank, row filter, LLM answer, groundedness check). The expected
 facts are the source chunk(s) matched by the question's `must_contain`; the same
 LLM then judges whether the answer is correct and complete against them. Also
 reports how well the app's confidence label predicts correctness.
@@ -57,7 +57,7 @@ async def main():
         qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
         collection_name=COLLECTION,
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        llm_model=os.getenv("OLLAMA_LLM_MODEL", "qwen3:14b"),
+        llm_model=os.getenv("OLLAMA_LLM_MODEL", "gemma4:26b"),
         vision_model=os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b"),
         embedding_model=os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m"),
         chunk_size=int(os.getenv("CHUNK_SIZE", "384")),
