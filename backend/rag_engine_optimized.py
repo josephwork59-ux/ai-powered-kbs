@@ -133,6 +133,25 @@ def _norm_title(text: str) -> str:
     return re.sub(r"[^a-z0-9#.]+", " ", text.lower()).strip(" .")
 
 
+def _title_key(title: str) -> str:
+    """A title's leading name: "quote #2.4" from "Quote #2.4 - Office link | 12-month contract"."""
+    return _norm_title(re.split(r"\s+[-–|]\s+", title)[0])
+
+
+def _inside(a: str, b: str):
+    """Match a in b as whole words: "#1.1" is not inside "#1.10"."""
+    return re.search(rf"(?<![a-z0-9#.]){re.escape(a)}(?![a-z0-9.])", b)
+
+
+# Wording that asks for a whole form ("show me the cost breakdown for quote #2.4").
+# Any word outside both sets (a line item, "how much", "discount", "compare") means
+# the question wants something more specific, so the LLM answers it.
+WHOLE_FORM_ASKS = set("breakdown form table detail details show display give view see full whole "
+                      "complete entire everything".split())
+WHOLE_FORM_FILLER = set("me us the a an of for in from to on please can could you i we need want "
+                        "would like get what is s are solution reference ref quote quotation".split())
+
+
 class OptimizedRAGEngine:
     """
     Production-optimized RAG engine for Clip 3.
@@ -1294,6 +1313,16 @@ class OptimizedRAGEngine:
                 report(stage, "skipped", "not needed: exact title match", use_model=False)
             return self._exact_result(question, exact_block, pinned, metrics, start_time, report)
 
+        # The same goes for a question that asks for one named form as a whole.
+        form = self._whole_form(question)
+        if form is not None:
+            logger.info(f"  [Title] whole form: {form.metadata.get('block_title', '')[:60]}")
+            metrics["title_match"] = "whole_form"
+            for stage in ("vector", "bm25", "merge", "rerank"):
+                report(stage, "skipped", "not needed: the question names one form", use_model=False)
+            return self._exact_result(question, form, [NodeWithScore(node=form, score=1.0)], metrics,
+                                      start_time, report, reason="named form")
+
         vector_start = time.time()
         report("vector", "running")
         
@@ -1520,13 +1549,10 @@ Detailed answer:"""
             t = _norm_title(title)
             if not t:
                 continue
-            # the title's leading name, e.g. "quote #2.4" from
-            # "Quote #2.4 - Office link with backup | 12-month contract"
-            key = _norm_title(re.split(r"\s+[-–|]\s+", title)[0])
-            inside = lambda a, b: re.search(rf"(?<![a-z0-9#.]){re.escape(a)}(?![a-z0-9.])", b)
+            key = _title_key(title)
             if q == t:
                 exact.append(node)
-            elif inside(q, t) or inside(t, q) or (len(key) >= 8 and re.search(r"\d", key) and inside(key, q)):
+            elif _inside(q, t) or _inside(t, q) or (len(key) >= 8 and re.search(r"\d", key) and _inside(key, q)):
                 partial.append(node)
         matches = exact or partial
         if not matches or len(matches) > 3:      # too many: the question is not about one block
@@ -1535,6 +1561,37 @@ Detailed answer:"""
         pinned = [NodeWithScore(node=n, score=scores.get(n.node_id, 1.0)) for n in matches]
         pinned.sort(key=lambda r: -(r.score or 0))
         return (exact[0] if len(exact) == 1 else None), pinned
+
+    def _whole_form(self, question: str):
+        """The one form block the question names and asks for as a whole, or None.
+
+        A form can be named by its title, its leading name ("quote #2.4") or just
+        its reference ("#2.4"). None when the question names several forms, or
+        asks about something in the form rather than the form itself.
+        """
+        q = re.sub(r"\bbreak down\b", "breakdown", _norm_title(question))
+        found = []
+        for node in self.nodes:
+            title = node.metadata.get("block_title")
+            if not title:
+                continue
+            key = _title_key(title)
+            ref = re.search(r"#\d+(?:\.\d+)*", key)
+            names = [_norm_title(title)] + ([key, ref.group()] if ref else [])
+            name = next((n for n in names if n and _inside(n, q)), None)
+            if name:
+                found.append((node, name))
+        if len(found) != 1:
+            return None
+        node, name = found[0]
+        hit = _inside(name, q)
+        rest = f"{q[:hit.start()]} {q[hit.end():]}"
+        # "cost breakdown" asks for the form, "cost" alone for a figure in it
+        rest = re.sub(r"\b(costs?|costing|prices?|pricing) (?=(breakdown|table|details?|form)\b)", "", rest)
+        words = set(rest.replace(".", " ").split())
+        if words - WHOLE_FORM_ASKS - WHOLE_FORM_FILLER:
+            return None
+        return node if not words or words & WHOLE_FORM_ASKS else None
 
     @staticmethod
     def _verbatim_answer(node) -> str:
@@ -1545,10 +1602,11 @@ Detailed answer:"""
         return f"From {node.metadata.get('source_file', 'the source')}, as written:\n\n{body.strip()}"
 
     def _exact_result(self, question: str, block, results: List[NodeWithScore],
-                      metrics: Dict[str, Any], start_time: float, report) -> Dict[str, Any]:
+                      metrics: Dict[str, Any], start_time: float, report,
+                      reason: str = "exact title match") -> Dict[str, Any]:
         """Answer with a form block exactly as written: no LLM, nothing to check."""
         metrics["llm_generation_ms"] = 0
-        report("generate", "skipped", "exact title match: shown as written in the source", use_model=False)
+        report("generate", "skipped", f"{reason}: shown as written in the source", use_model=False)
         report("check", "skipped", "answer is the source text itself", use_model=False)
         metrics["grounded"] = True
         relevance = self._relevance(results)
