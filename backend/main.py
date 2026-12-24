@@ -55,7 +55,7 @@ def _inside_repo(path: str) -> bool:
 # Vision model used to describe images (charts, exhibits, photos) for indexing.
 # Set OLLAMA_VISION_MODEL="" to disable image indexing.
 OLLAMA_VISION_MODEL = os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b")
-OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "qwen3:14b")
+OLLAMA_LLM_MODEL = os.getenv("OLLAMA_LLM_MODEL", "gemma4:26b")
 OLLAMA_EMBED_MODEL = os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m")
 # Cross-encoder (Hugging Face) that orders the retrieved chunks.
 RERANK_MODEL = os.getenv("RERANK_MODEL", "BAAI/bge-reranker-v2-m3")

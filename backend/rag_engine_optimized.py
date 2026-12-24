@@ -156,7 +156,7 @@ class OptimizedRAGEngine:
         collection_name: str,
         ollama_base_url: str = "http://localhost:11434",
         vision_model: Optional[str] = None,   # e.g. "qwen2.5vl:7b"; None/"" disables image indexing
-        llm_model: str = "qwen3:14b",
+        llm_model: str = "gemma4:26b",
         # -------------------------------------------------
         # Clip 2 Parameters (inherited from optimized config)
         # -------------------------------------------------
@@ -225,8 +225,8 @@ class OptimizedRAGEngine:
             model=llm_model,
             base_url=ollama_base_url,
             request_timeout=1800.0,
-            # qwen3 would otherwise spend minutes "thinking" before answering
-            thinking=False if llm_model.startswith("qwen3") else None,
+            # these would otherwise spend minutes "thinking" before answering
+            thinking=False if llm_model.startswith(("gemma4", "qwen3")) else None,
             temperature=0.1,  # Low temperature for factual responses
             # Room for ~10 retrieved chunks plus a long answer. Ollama's
             # default context (a few thousand tokens) would silently truncate

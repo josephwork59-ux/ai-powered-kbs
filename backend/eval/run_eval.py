@@ -64,7 +64,7 @@ async def main():
         qdrant_url=os.getenv("QDRANT_URL", "http://localhost:6333"),
         collection_name=COLLECTION,
         ollama_base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        llm_model=os.getenv("OLLAMA_LLM_MODEL", "qwen3:14b"),
+        llm_model=os.getenv("OLLAMA_LLM_MODEL", "gemma4:26b"),
         vision_model=os.getenv("OLLAMA_VISION_MODEL", "qwen2.5vl:7b"),
         embedding_model=os.getenv("OLLAMA_EMBED_MODEL", "granite-embedding:278m"),
         chunk_size=int(os.getenv("CHUNK_SIZE", "384")),
