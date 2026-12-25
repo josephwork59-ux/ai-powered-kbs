@@ -240,6 +240,80 @@ async def root():
     }
 
 
+class RunningQuery:
+    """
+    One run of a question, shared by every request that asks it meanwhile.
+
+    A run goes on after its page is closed or refreshed, so asking again would
+    start a second copy that slows both down. Instead the new request follows
+    the run in progress: it gets the events so far, then the rest as they come.
+    All methods run on the event loop; only the query itself is in a thread.
+    """
+
+    def __init__(self, question: str):
+        self.events: List[Dict[str, Any]] = []
+        self._news = asyncio.Event()
+        self.task = asyncio.create_task(self._run(question))
+
+    def _add(self, event: Dict[str, Any]):
+        self.events.append(event)
+        self._news.set()                  # wake everyone waiting for this event...
+        self._news = asyncio.Event()      # ...and let them wait for the next one
+
+    async def _run(self, question: str):
+        loop = asyncio.get_running_loop()
+
+        def progress(event: Dict[str, Any]):
+            # Called from the worker thread: hand the event to the event loop.
+            loop.call_soon_threadsafe(self._add, event)
+
+        def run_query():
+            # The engine's query is CPU/IO-bound with no awaits inside, so run it
+            # in a worker thread; that keeps the server responsive and lets the
+            # progress events be sent while each step is still running.
+            return asyncio.run(rag_engine_optimized.query(question, progress=progress))
+
+        try:
+            result = await asyncio.to_thread(run_query)
+            self._add({"type": "result", "result": QueryResponse(**result).model_dump()})
+        except Exception as e:
+            logger.error(f"Query error: {e}")
+            self._add({"type": "error", "detail": str(e)})
+
+    async def follow(self):
+        """Yield every event of the run, from its start to its result or error."""
+        sent = 0
+        while True:
+            while sent < len(self.events):
+                event = self.events[sent]
+                sent += 1
+                yield event
+                if event["type"] in ("result", "error"):
+                    return
+            await self._news.wait()
+
+
+# Questions being answered right now, by their text (ignoring case and spacing).
+running_queries: Dict[str, RunningQuery] = {}
+
+
+def _run_or_join(question: str, endpoint: str) -> RunningQuery:
+    """The run in progress for this question, or a new one."""
+    key = " ".join(question.split()).casefold()
+    run = running_queries.get(key)
+    if run is not None and not run.task.done():
+        logger.info(f"[{endpoint}] Joining the run in progress: {question}")
+        return run
+    logger.info(f"[{endpoint}] Processing: {question}")
+    run = running_queries[key] = RunningQuery(question)
+
+    def forget(_):
+        if running_queries.get(key) is run:
+            del running_queries[key]
+    run.task.add_done_callback(forget)
+    return run
+
+
 @app.post("/api/query", response_model=QueryResponse)
 async def query_knowledge_base(request: QueryRequest):
     """
@@ -249,16 +323,15 @@ async def query_knowledge_base(request: QueryRequest):
     if not rag_engine_optimized:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
     
-    if not request.question.strip():
+    question = request.question.strip()
+    if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
-    
-    try:
-        logger.info(f"[/api/query] Processing: {request.question}")
-        result = await rag_engine_optimized.query(request.question)
-        return QueryResponse(**result)
-    except Exception as e:
-        logger.error(f"Query error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+
+    async for event in _run_or_join(question, "/api/query").follow():
+        if event["type"] == "result":
+            return event["result"]
+        if event["type"] == "error":
+            raise HTTPException(status_code=500, detail=event["detail"])
 
 
 @app.post("/api/query/stream")
@@ -275,6 +348,8 @@ async def query_knowledge_base_stream(request: QueryRequest):
     Stages: vector, bm25, merge, rerank, generate, check. Steps that run on a
     model (vector, rerank, generate, check) also carry "model": its name.
     Statuses: running, done, skipped.
+    If the same question is already being answered, this follows that run (its
+    steps so far are sent at once) instead of starting another.
     """
     if not rag_engine_optimized:
         raise HTTPException(status_code=503, detail="RAG engine not initialized")
@@ -282,41 +357,11 @@ async def query_knowledge_base_stream(request: QueryRequest):
     if not question:
         raise HTTPException(status_code=400, detail="Question cannot be empty")
 
-    loop = asyncio.get_running_loop()
-    events: asyncio.Queue = asyncio.Queue()
-
-    def progress(event: Dict[str, Any]):
-        # Called from the worker thread: hand the event to the event loop.
-        loop.call_soon_threadsafe(events.put_nowait, event)
-
-    def run_query():
-        # The engine's query is CPU/IO-bound with no awaits inside, so run it
-        # in a worker thread; that keeps the server responsive and lets the
-        # progress events be sent while each step is still running.
-        return asyncio.run(rag_engine_optimized.query(question, progress=progress))
-
-    async def worker():
-        try:
-            result = await asyncio.to_thread(run_query)
-            await events.put({"type": "result", "result": QueryResponse(**result).model_dump()})
-        except Exception as e:
-            logger.error(f"Query error: {e}")
-            await events.put({"type": "error", "detail": str(e)})
+    run = _run_or_join(question, "/api/query/stream")
 
     async def stream():
-        logger.info(f"[/api/query/stream] Processing: {question}")
-        task = asyncio.create_task(worker())
-        try:
-            while True:
-                event = await events.get()
-                yield json.dumps(event) + "\n"
-                if event["type"] in ("result", "error"):
-                    break
-        finally:
-            # If the client disconnects, the query still finishes in its thread;
-            # just make sure the task is not left un-awaited.
-            if not task.done():
-                task.add_done_callback(lambda t: t.exception())
+        async for event in run.follow():
+            yield json.dumps(event) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson",
                              headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
