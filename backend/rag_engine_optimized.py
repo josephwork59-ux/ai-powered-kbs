@@ -150,6 +150,8 @@ WHOLE_FORM_ASKS = set("breakdown form table detail details show display give vie
                       "complete entire everything".split())
 WHOLE_FORM_FILLER = set("me us the a an of for in from to on please can could you i we need want "
                         "would like get what is s are solution reference ref quote quotation".split())
+# Extra wording allowed when asking for every form ("list all solution references and their details").
+ALL_FORMS_WORDS = set("list all every each and with its their them there available".split())
 
 
 class OptimizedRAGEngine:
@@ -1311,7 +1313,7 @@ class OptimizedRAGEngine:
             metrics["title_match"] = "exact"
             for stage in ("vector", "bm25", "merge", "rerank"):
                 report(stage, "skipped", "not needed: exact title match", use_model=False)
-            return self._exact_result(question, exact_block, pinned, metrics, start_time, report)
+            return self._exact_result(question, [exact_block], pinned, metrics, start_time, report)
 
         # The same goes for a question that asks for one named form as a whole.
         form = self._whole_form(question)
@@ -1320,8 +1322,18 @@ class OptimizedRAGEngine:
             metrics["title_match"] = "whole_form"
             for stage in ("vector", "bm25", "merge", "rerank"):
                 report(stage, "skipped", "not needed: the question names one form", use_model=False)
-            return self._exact_result(question, form, [NodeWithScore(node=form, score=1.0)], metrics,
+            return self._exact_result(question, [form], [NodeWithScore(node=form, score=1.0)], metrics,
                                       start_time, report, reason="named form")
+
+        # And for one that asks for every form of a kind ("list all solution references").
+        forms = self._all_forms(question)
+        if forms:
+            logger.info(f"  [Title] all forms: {len(forms)}")
+            metrics["title_match"] = "all_forms"
+            for stage in ("vector", "bm25", "merge", "rerank"):
+                report(stage, "skipped", "not needed: the question asks for all forms", use_model=False)
+            return self._exact_result(question, forms, [NodeWithScore(node=n, score=1.0) for n in forms],
+                                      metrics, start_time, report, reason=f"{len(forms)} matching forms")
 
         vector_start = time.time()
         report("vector", "running")
@@ -1445,7 +1457,7 @@ class OptimizedRAGEngine:
         # -------------------------------------------------
         llm_start = time.time()
         if exact_block is not None:
-            return self._exact_result(question, exact_block, final_results, metrics, start_time, report)
+            return self._exact_result(question, [exact_block], final_results, metrics, start_time, report)
 
         report("generate", "running", f"from {len(final_results)} excerpts")
         
@@ -1593,18 +1605,56 @@ Detailed answer:"""
             return None
         return node if not words or words & WHOLE_FORM_ASKS else None
 
-    @staticmethod
-    def _verbatim_answer(node) -> str:
-        """A form block as written in its sheet, without the index's title line."""
-        text = node.get_content()
-        title = node.metadata.get("block_title", "")
-        body = text[text.index(title):] if title and title in text else text
-        return f"From {node.metadata.get('source_file', 'the source')}, as written:\n\n{body.strip()}"
+    def _all_forms(self, question: str) -> list:
+        """The form blocks a question asks to see all of, or [] if it isn't such a question.
 
-    def _exact_result(self, question: str, block, results: List[NodeWithScore],
+        The question must name the forms' kind ("solution references", "every
+        quote"). Words that aren't part of asking narrow the list: a form is kept
+        if all of them are in its title or file name ("all MVE solution
+        references"). A word that fits no form ("cheapest", "how many") means the
+        question wants something else, so the LLM answers it.
+        """
+        if "#" in question:                       # names particular forms
+            return []
+        q = re.sub(r"\bbreak down\b", "breakdown", _norm_title(question))
+        words = {"references" if w == "refs" else w for w in (w.strip(".") for w in q.split()) if w}
+        found = []
+        for node in self.nodes:
+            title = node.metadata.get("block_title")
+            ref = re.search(r"#(\d+(?:\.\d+)*)", _title_key(title)) if title else None
+            if not ref:
+                continue
+            kind = set(_title_key(title)[:ref.start()].split())
+            nouns = kind | {"form", "breakdown", "table"}
+            plurals = {w for w in words if w.endswith("s") and w[:-1] in nouns}
+            asked = (words - plurals) | {w[:-1] for w in plurals}
+            if not kind or not kind <= asked or not (plurals or words & {"every", "each"}):
+                continue
+            source = node.metadata.get("source_file", "")
+            extra = asked - nouns - WHOLE_FORM_ASKS - WHOLE_FORM_FILLER - ALL_FORMS_WORDS
+            if extra <= {w.strip(".") for w in _norm_title(f"{title} {os.path.splitext(source)[0]}").split()}:
+                found.append(((source, [int(n) for n in ref.group(1).split(".")]), node))
+        return [node for _, node in sorted(found, key=lambda f: f[0])]
+
+    @staticmethod
+    def _verbatim_answer(nodes) -> str:
+        """Form blocks as written in their sheets, without the index's title lines."""
+        parts, last_source = [], None
+        for node in nodes:
+            text = node.get_content()
+            title = node.metadata.get("block_title", "")
+            body = text[text.index(title):] if title and title in text else text
+            source = node.metadata.get("source_file", "the source")
+            if source != last_source:
+                parts.append(f"From {source}, as written:")
+                last_source = source
+            parts.append(body.strip())
+        return "\n\n".join(parts)
+
+    def _exact_result(self, question: str, blocks, results: List[NodeWithScore],
                       metrics: Dict[str, Any], start_time: float, report,
                       reason: str = "exact title match") -> Dict[str, Any]:
-        """Answer with a form block exactly as written: no LLM, nothing to check."""
+        """Answer with form blocks exactly as written: no LLM, nothing to check."""
         metrics["llm_generation_ms"] = 0
         report("generate", "skipped", f"{reason}: shown as written in the source", use_model=False)
         report("check", "skipped", "answer is the source text itself", use_model=False)
@@ -1614,7 +1664,7 @@ Detailed answer:"""
             relevance = 1.0                        # the question is the block's own title
         metrics["relevance_score"] = round(relevance, 3)
         metrics["confidence"] = self._confidence(True, relevance)
-        return self._finish(question, self._verbatim_answer(block), results, metrics, start_time)
+        return self._finish(question, self._verbatim_answer(blocks), results, metrics, start_time)
 
     def _finish(self, question: str, answer: str, final_results: List[NodeWithScore],
                 metrics: Dict[str, Any], start_time: float) -> Dict[str, Any]:
